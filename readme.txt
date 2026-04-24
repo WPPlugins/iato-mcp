@@ -4,7 +4,7 @@ Tags: mcp, ai, seo, sitemap, claude
 Requires at least: 6.2
 Tested up to: 6.9
 Requires PHP: 8.0
-Stable tag: 1.1.10
+Stable tag: 1.1.11
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,14 +24,18 @@ IATO MCP connects your WordPress site to Claude Desktop and other MCP-enabled AI
 
 = What Claude can do =
 
-**Without an IATO account (17 WordPress tools):**
+**Without an IATO account (30 WordPress tools):**
 
 * Read and edit posts, pages, and media
-* Create new posts and pages
+* Create new posts and pages with excerpt support
 * Update SEO titles and meta descriptions (Yoast SEO, RankMath, SEOPress)
+* Update canonical URLs
 * Update image alt text
 * Read and edit navigation menus
 * Manage categories, tags, and taxonomy terms
+* Manage JSON-LD structured data
+* Manage redirect rules
+* Read and write Elementor page builder data
 * Search content across the site
 * Read site info and settings
 * Read and filter comments
@@ -90,11 +94,11 @@ The plugin also implements an OAuth 2.0 authorization server on your WordPress s
 
 = Do I need an IATO account? =
 
-No. The plugin works standalone for reading and editing WordPress content with 17 built-in tools. An IATO account (free for up to 500 pages) unlocks 9 additional bridge tools: SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
+No. The plugin works standalone for reading and editing WordPress content with 30 built-in tools. An IATO account (free for up to 500 pages) unlocks 9 additional bridge tools: SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
 
 = Which WordPress version is required? =
 
-WordPress 6.0 or higher with PHP 8.0+. The plugin uses the WordPress REST API and implements OAuth 2.0 for secure authentication with AI clients.
+WordPress 6.2 or higher with PHP 8.0+. The plugin uses the WordPress REST API and implements OAuth 2.0 for secure authentication with AI clients.
 
 = Does this work on shared hosting? =
 
@@ -125,6 +129,9 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 
 == Changelog ==
 
+= 1.1.11 =
+* Readme accuracy corrections: updated tool count from 17 to 30, expanded feature list with Elementor, canonical URLs, structured data, redirects, and excerpt support, corrected minimum WordPress version to 6.2
+
 = 1.1.10 =
 * 30 WordPress native tools including Elementor read/write and the new `excerpt` parameter on `update_post`
 * 9 IATO bridge tools: sitemap, SEO fixes, broken links, content gaps, orphan pages, navigation audit, AI suggestions, performance reports, taxonomy analysis
@@ -139,6 +146,9 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 * Plugin-generated API key with Bearer token authentication
 
 == Upgrade Notice ==
+
+= 1.1.11 =
+Readme corrections only — no code changes. Updated tool count and feature list accuracy.
 
 = 1.1.10 =
 First stable release to the WordPress.org directory.
