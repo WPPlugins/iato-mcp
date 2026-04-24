@@ -4,7 +4,7 @@ Tags: mcp, ai, seo, sitemap, claude
 Requires at least: 6.2
 Tested up to: 6.9
 Requires PHP: 8.0
-Stable tag: 1.1.11
+Stable tag: 1.1.12
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,13 +14,13 @@ Exposes an MCP server from any self-hosted WordPress site, enabling AI agents li
 
 WordPress.com has a built-in MCP server. Now self-hosted WordPress does too.
 
-IATO MCP connects your WordPress site to Claude Desktop and other MCP-enabled AI clients. Once connected, you can ask Claude to audit your site and fix SEO issues, identify orphan pages, clean up broken links, and more — all in a single conversation.
+[IATO MCP](https://iato.ai/wordpress-mcp) connects your WordPress site to Claude Desktop and other MCP-enabled AI clients. Once connected, you can ask Claude to audit your site and fix SEO issues, identify orphan pages, clean up broken links, and more — all in a single conversation.
 
 = How it works =
 
 1. Install and activate the plugin
 2. Follow the setup wizard — copy the config into Claude Desktop, or use "Add Custom Connector" with your site URL
-3. Connect your IATO account for AI-powered analysis (free up to 500 pages)
+3. Connect your [IATO account](https://iato.ai) for AI-powered analysis ([free trial](https://iato.ai) up to 500 pages)
 
 = What Claude can do =
 
@@ -40,7 +40,7 @@ IATO MCP connects your WordPress site to Claude Desktop and other MCP-enabled AI
 * Read site info and settings
 * Read and filter comments
 
-**With an IATO account (9 bridge tools — full analyze-and-fix pipeline):**
+**With an [IATO account](https://iato.ai) (9 bridge tools — full analyze-and-fix pipeline):**
 
 * Crawl your site and run a full SEO audit
 * Fix title, meta description, and alt text issues automatically
@@ -90,11 +90,13 @@ The plugin also implements an OAuth 2.0 authorization server on your WordPress s
 4. In Claude Desktop, either paste the JSON config or use "Add Custom Connector" and enter your site URL
 5. Optionally, go to Settings > IATO MCP to enter your IATO API key for the full analysis pipeline
 
+For detailed setup instructions, see the [IATO MCP documentation](https://iato.ai/wordpress-mcp-docs).
+
 == Frequently Asked Questions ==
 
 = Do I need an IATO account? =
 
-No. The plugin works standalone for reading and editing WordPress content with 30 built-in tools. An IATO account (free for up to 500 pages) unlocks 9 additional bridge tools: SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
+No. The plugin works standalone for reading and editing WordPress content with 30 built-in tools. An [IATO account](https://iato.ai) ([free trial](https://iato.ai) up to 500 pages) unlocks 9 additional bridge tools: SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
 
 = Which WordPress version is required? =
 
@@ -129,6 +131,11 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 
 == Changelog ==
 
+= 1.1.12 =
+* Added Plugin URI to plugin header
+* Added contextual links to iato.ai throughout the plugin description, installation, and FAQ sections
+* Added link to documentation page
+
 = 1.1.11 =
 * Readme accuracy corrections: updated tool count from 17 to 30, expanded feature list with Elementor, canonical URLs, structured data, redirects, and excerpt support, corrected minimum WordPress version to 6.2
 
@@ -146,6 +153,9 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 * Plugin-generated API key with Bearer token authentication
 
 == Upgrade Notice ==
+
+= 1.1.12 =
+Added plugin homepage link and documentation links throughout the readme.
 
 = 1.1.11 =
 Readme corrections only — no code changes. Updated tool count and feature list accuracy.
