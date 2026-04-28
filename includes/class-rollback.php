@@ -162,7 +162,7 @@ class IATO_MCP_Rollback {
 	 * @param string   $field
 	 * @param int|null $post_id
 	 * @param mixed    $before_value The value to restore.
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	private static function dispatch_rollback( string $target_type, string $field, ?int $post_id, mixed $before_value ): bool|WP_Error {
 		switch ( $target_type ) {

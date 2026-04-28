@@ -57,7 +57,7 @@ class IATO_MCP_SEO_Adapter {
 	 *
 	 * @param int    $post_id
 	 * @param string $title
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	public static function update_title( int $post_id, string $title ): bool|WP_Error {
 		$key = self::title_key();
@@ -79,7 +79,7 @@ class IATO_MCP_SEO_Adapter {
 	 *
 	 * @param int    $post_id
 	 * @param string $description
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	public static function update_description( int $post_id, string $description ): bool|WP_Error {
 		$key = self::description_key();
@@ -142,7 +142,7 @@ class IATO_MCP_SEO_Adapter {
 	 *
 	 * @param int    $post_id
 	 * @param string $url
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	public static function update_canonical( int $post_id, string $url ): bool|WP_Error {
 		$key = self::canonical_key();

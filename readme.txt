@@ -4,7 +4,7 @@ Tags: mcp, ai, seo, sitemap, claude
 Requires at least: 6.2
 Tested up to: 6.9
 Requires PHP: 8.0
-Stable tag: 1.1.12
+Stable tag: 1.2.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,10 +40,11 @@ WordPress.com has a built-in MCP server. Now self-hosted WordPress does too.
 * Read site info and settings
 * Read and filter comments
 
-**With an [IATO account](https://iato.ai) (9 bridge tools — full analyze-and-fix pipeline):**
+**With an [IATO account](https://iato.ai) (12 bridge tools — full analyze-and-fix pipeline):**
 
-* Crawl your site and run a full SEO audit
-* Fix title, meta description, and alt text issues automatically
+* Start a new crawl of your site directly from Claude (admin only)
+* Check crawl status and list recent crawl jobs
+* Run a full SEO audit and fix title, meta description, and alt text issues automatically
 * Identify orphan pages not linked from any navigation menu
 * Audit navigation menus for gaps and missing sections
 * Surface thin content with specific improvement recommendations
@@ -96,7 +97,7 @@ For detailed setup instructions, see the [IATO MCP documentation](https://iato.a
 
 = Do I need an IATO account? =
 
-No. The plugin works standalone for reading and editing WordPress content with 30 built-in tools. An [IATO account](https://iato.ai) ([free trial](https://iato.ai) up to 500 pages) unlocks 9 additional bridge tools: SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
+No. The plugin works standalone for reading and editing WordPress content with 30 built-in tools. An [IATO account](https://iato.ai) ([free trial](https://iato.ai) up to 500 pages) unlocks 12 additional bridge tools: start/list/status crawl management, SEO audit, broken links, content gaps, orphan pages, navigation audit, taxonomy analysis, AI suggestions, and performance reports.
 
 = Which WordPress version is required? =
 
@@ -114,6 +115,10 @@ Any MCP-enabled client: Claude Desktop, Cursor, VS Code with GitHub Copilot, and
 
 The plugin generates a secure API key on activation. You can authenticate in two ways: paste the provided Bearer token config into your AI client, or use Claude Desktop's "Add Custom Connector" flow which handles OAuth 2.0 with PKCE automatically.
 
+= Why does the plugin support two auth methods? =
+
+AI clients like Claude Desktop authenticate via a WordPress Application Password (or the OAuth 2.0 / PKCE flow), which is the WordPress-native pattern most users will use. The plugin also accepts the plugin-generated Bearer token at the same MCP endpoint — that path is used by the IATO platform's own integrations (for example, the dashboard's "Sync pages, posts, menus, and taxonomy from WordPress" feature, which composes the plugin's read tools to pull content into IATO). Both methods land at `/wp-json/iato-mcp/v1/message` and are validated by `class-auth.php`. You don't have to choose — paste your Bearer token into the IATO platform connection, generate an Application Password for Claude Desktop, and the same plugin handles both.
+
 = Is my content sent to IATO or Anthropic? =
 
 WordPress content (post titles, meta descriptions, etc.) is never sent to IATO. IATO crawls your public URLs the same way a search engine would. Claude processes content within your AI client session only. The IATO API is only called when you use bridge tools, and only crawl analysis data (not your content) is transmitted.
@@ -130,6 +135,14 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 4. OAuth authorization screen — approve AI client connections
 
 == Changelog ==
+
+= 1.2.0 =
+* New: `start_iato_crawl` MCP tool — Claude can kick off an IATO crawl of the current site directly from a conversation (admin only; consumes IATO platform quota)
+* New: `get_iato_crawl_status` MCP tool — poll a specific crawl job until it completes
+* New: `list_iato_crawls` MCP tool — list recent crawl jobs to find the most recent completed crawl_id
+* New "Crawl Management" category in Settings > IATO MCP > Tools
+* Bridge tool count: 9 → 12; total registered tools: 39 → 42
+* New FAQ entry on the dual auth methods (Application Password / OAuth for AI clients vs. Bearer token for the IATO platform's WordPress Sync UI)
 
 = 1.1.12 =
 * Added Plugin URI to plugin header
@@ -154,11 +167,14 @@ Yes. Go to Settings > IATO MCP to enable or disable individual tools. You can tu
 
 == Upgrade Notice ==
 
+= 1.2.0 =
+Adds three crawl-control MCP tools so Claude can start, check, and list IATO crawls without leaving the conversation. Admin only for `start_iato_crawl`.
+
 = 1.1.12 =
-Added plugin homepage link and documentation links throughout the readme.
+Adds Plugin URI and contextual links to iato.ai throughout the listing. No code changes.
 
 = 1.1.11 =
-Readme corrections only — no code changes. Updated tool count and feature list accuracy.
+Readme accuracy pass. No code changes.
 
 = 1.1.10 =
 First stable release to the WordPress.org directory.

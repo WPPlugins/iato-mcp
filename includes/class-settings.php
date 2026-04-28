@@ -66,6 +66,10 @@ class IATO_MCP_Settings {
 		'get_iato_broken_links',
 		'get_iato_suggestions',
 		'get_iato_perf_report',
+		// IATO crawl management (require API key).
+		'start_iato_crawl',
+		'get_iato_crawl_status',
+		'list_iato_crawls',
 	];
 
 	/** Tools that require the IATO API key before they'll be registered. */
@@ -79,6 +83,9 @@ class IATO_MCP_Settings {
 		'get_iato_broken_links',
 		'get_iato_suggestions',
 		'get_iato_perf_report',
+		'start_iato_crawl',
+		'get_iato_crawl_status',
+		'list_iato_crawls',
 	];
 
 	/** Tool descriptions for UI display. */
@@ -122,6 +129,9 @@ class IATO_MCP_Settings {
 		'get_iato_broken_links'    => 'Broken pages and resources mapped to source posts',
 		'get_iato_suggestions'     => 'AI-prioritized improvements across SEO, content, links, performance',
 		'get_iato_perf_report'     => 'Slowest and largest pages with WordPress slugs',
+		'start_iato_crawl'         => 'Start a new IATO crawl of this site (admin only — consumes IATO quota)',
+		'get_iato_crawl_status'    => 'Check status of a specific crawl job',
+		'list_iato_crawls'         => 'List recent IATO crawl jobs with status and IDs',
 	];
 
 	/** Tool groupings for UI categories. */
@@ -136,6 +146,7 @@ class IATO_MCP_Settings {
 		'Comments'      => [ 'get_comments' ],
 		'Elementor'     => [ 'get_page_builder', 'get_elementor_data', 'update_elementor_data' ],
 		'IATO Platform' => [ 'get_iato_sitemap', 'get_iato_nav_audit', 'get_iato_orphan_pages', 'get_iato_taxonomy', 'get_iato_seo_fixes', 'get_iato_content_gaps', 'get_iato_broken_links', 'get_iato_suggestions', 'get_iato_perf_report' ],
+		'Crawl Management' => [ 'start_iato_crawl', 'get_iato_crawl_status', 'list_iato_crawls' ],
 	];
 
 	/** Page hook suffix returned by add_options_page(). */
@@ -586,7 +597,7 @@ class IATO_MCP_Settings {
 					<p class="iato-card-desc"><?php esc_html_e( 'Choose which MCP tools are available to AI clients.', 'iato-mcp' ); ?></p>
 
 					<?php foreach ( self::TOOL_CATEGORIES as $category => $tools ) :
-						$is_iato_category = ( 'IATO Platform' === $category );
+						$is_iato_category = in_array( $category, [ 'IATO Platform', 'Crawl Management' ], true );
 						$api_key_present  = ! empty( $iato_api_key );
 						?>
 						<div class="iato-tool-category">

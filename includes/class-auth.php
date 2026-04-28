@@ -45,7 +45,7 @@ class IATO_MCP_Auth {
 	 * it against the stored plugin key using a timing-safe comparison.
 	 *
 	 * @param WP_REST_Request $request Incoming request.
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	public static function authenticate( WP_REST_Request $request ): bool|WP_Error {
 		$stored_key = sanitize_text_field( get_option( 'iato_mcp_key', '' ) );
@@ -91,7 +91,7 @@ class IATO_MCP_Auth {
 	 * has been authenticated via the plugin key.
 	 *
 	 * @param string $cap WordPress capability string (kept for call-site compatibility).
-	 * @return bool|WP_Error
+	 * @return true|WP_Error
 	 */
 	public static function require_cap( string $cap ): bool|WP_Error {
 		if ( self::$authenticated ) {
