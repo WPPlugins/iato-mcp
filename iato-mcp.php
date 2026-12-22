@@ -2,8 +2,8 @@
 /**
  * Plugin Name: IATO MCP
  * Plugin URI:  https://iato.ai/wordpress-mcp
- * Description: Exposes an MCP server from any self-hosted WordPress install, enabling IATO analyze-and-fix workflows via Claude Desktop and other AI clients.
- * Version:     1.18.0
+ * Description: Connect Claude and other AI clients to your WordPress site to fix SEO and edit Elementor pages and menus, with a rollback for every change.
+ * Version:     1.23.0
  * Author:      IATO
  * Author URI:  https://iato.ai
  * License:     GPL-2.0-or-later
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'IATO_MCP_VERSION', '1.18.0' );
+define( 'IATO_MCP_VERSION', '1.23.0' );
 define( 'IATO_MCP_FILE', __FILE__ );
 define( 'IATO_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'IATO_MCP_URL', plugin_dir_url( __FILE__ ) );
@@ -62,6 +62,10 @@ require_once IATO_MCP_DIR . 'includes/class-rollback.php';
 require_once IATO_MCP_DIR . 'includes/class-rollback-conflict.php';
 require_once IATO_MCP_DIR . 'includes/class-receipt-retention.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth-store.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-store.php';
+require_once IATO_MCP_DIR . 'includes/class-connection-policy.php';
+require_once IATO_MCP_DIR . 'includes/class-connections.php';
+require_once IATO_MCP_DIR . 'includes/class-connections-admin.php';
 require_once IATO_MCP_DIR . 'includes/class-schema.php';
 require_once IATO_MCP_DIR . 'includes/class-oauth.php';
 require_once IATO_MCP_DIR . 'includes/tools-selection.php';
@@ -72,6 +76,7 @@ require_once IATO_MCP_DIR . 'includes/class-mcp-server.php';
 require_once IATO_MCP_DIR . 'includes/class-abilities.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-atomic.php';
 require_once IATO_MCP_DIR . 'includes/class-sanitize-report.php';
+require_once IATO_MCP_DIR . 'includes/class-content-patch.php';
 require_once IATO_MCP_DIR . 'includes/class-inline-markup.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-sanitizer.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-adapter.php';
@@ -80,12 +85,27 @@ require_once IATO_MCP_DIR . 'includes/class-elementor-atomic-writer.php';
 require_once IATO_MCP_DIR . 'includes/class-elementor-router.php';
 require_once IATO_MCP_DIR . 'includes/class-theme-builder.php';
 require_once IATO_MCP_DIR . 'includes/class-site-image.php';
+require_once IATO_MCP_DIR . 'includes/class-post-date.php';
+require_once IATO_MCP_DIR . 'includes/class-redirects.php';
+require_once IATO_MCP_DIR . 'includes/class-url-move.php';
+require_once IATO_MCP_DIR . 'includes/class-permalinks.php';
+require_once IATO_MCP_DIR . 'includes/class-custom-css.php';
+require_once IATO_MCP_DIR . 'includes/class-page-css.php';
+require_once IATO_MCP_DIR . 'includes/class-page-fonts.php';
+require_once IATO_MCP_DIR . 'includes/class-preview-link.php';
+require_once IATO_MCP_DIR . 'includes/class-page-assets-admin.php';
+require_once IATO_MCP_DIR . 'includes/class-page-script.php';
+require_once IATO_MCP_DIR . 'includes/class-user-profile.php';
 require_once IATO_MCP_DIR . 'includes/class-media-uploader.php';
+require_once IATO_MCP_DIR . 'includes/class-media-chunks.php';
 require_once IATO_MCP_DIR . 'includes/class-media-phase-log.php';
 
 // Phase 1 — WP native tools
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-site.php';
+require_once IATO_MCP_DIR . 'includes/tools/wp/tool-custom-css.php';
+require_once IATO_MCP_DIR . 'includes/tools/wp/tool-users.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-posts.php';
+require_once IATO_MCP_DIR . 'includes/tools/wp/tool-content-patch.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-seo.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-media.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-comments.php';
@@ -105,6 +125,8 @@ require_once IATO_MCP_DIR . 'includes/tools/wp/tool-post-meta.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-page-settings.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-featured-image.php';
 require_once IATO_MCP_DIR . 'includes/tools/wp/tool-media-upload.php';
+require_once IATO_MCP_DIR . 'includes/tools/wp/tool-page-assets.php';
+require_once IATO_MCP_DIR . 'includes/tools/wp/tool-page-script.php';
 
 // Phase 2 — IATO bridge tools. Exposed on the MCP endpoint only when an IATO
 // API key is configured (unchanged). When the key is absent but WordPress
@@ -140,10 +162,19 @@ function iato_mcp_init() {
 	IATO_MCP_Server::init();
 	IATO_MCP_Rollback::init();
 	IATO_MCP_Receipt_Retention::init();
+	IATO_MCP_Media_Chunks::init();
 	IATO_MCP_Element_Cache_Guard::init();
 	IATO_MCP_Setup_Wizard::init();
 	IATO_MCP_Diagnostics::init();
 	IATO_MCP_Abilities::init();
+	IATO_MCP_Page_CSS::init();
+	IATO_MCP_Page_Fonts::init();
+	IATO_MCP_Preview_Link::init();
+	IATO_MCP_Page_Assets_Admin::init();
+	IATO_MCP_Page_Script::init();
+	IATO_MCP_Connections::init();
+	IATO_MCP_Connection_Policy::init();
+	IATO_MCP_Connections_Admin::init();
 	iato_mcp_maybe_run_migrations();
 }
 add_action( 'plugins_loaded', 'iato_mcp_init' );
@@ -203,6 +234,9 @@ function iato_mcp_maybe_run_migrations() {
 	// 1.16.0: a site with a table problem retries the repair, at most hourly.
 	// Healthy sites have no health option and do no work here.
 	IATO_MCP_Schema::maybe_repair();
+	// 1.23.0: while the tables for connections could not be made, their first policies
+	// are still to come.
+	IATO_MCP_Connections::retry_seed();
 
 	if ( version_compare( $db_version, IATO_MCP_VERSION, '<' ) ) {
 		update_option( 'iato_mcp_db_version', IATO_MCP_VERSION, false );
@@ -301,7 +335,67 @@ a custom link, including #anchor links, or a post_id for a page; position and
 parent_id set the order and nesting). get_menus lists the theme's locations
 under locations; pass one as location to create_menu, or use
 assign_menu_location to put a menu in one.
+
+RESTRUCTURING URLS:
+A page's parent (update_post or create_post parent) makes its URL the
+parent's URL plus its slug, such as /services/web-development/. The
+permalink settings (update_site_settings permalink_structure, category_base,
+tag_base) move every post and the category, tag and author archives, such
+as posts under /blog/ with /blog/%postname%/. Both move live URLs, so they
+need confirm_url_break=true, and both create 301 redirects from the old URLs
+by default (redirect_old_urls). To restructure:
+   1. Create the parent pages first (create_post with post_type page).
+   2. Dry run the move (dry_run=true) and show the user url_changes.
+   3. Apply it. Keep the change receipt: its rollback puts the URLs back
+      and removes the redirects it created.
+   4. Update links written into content (Elementor widgets, buttons) and
+      custom menu links to the new URLs. Redirects cover visitors, but
+      internal links should point at the new URLs.
 END_UNIVERSAL;
+
+	// 1.22.0: editing part of a post, while the tool is switched on.
+	$patch_on = class_exists( 'IATO_MCP_Settings' ) && IATO_MCP_Settings::is_tool_enabled( 'update_post_content_patch' );
+	if ( $patch_on ) {
+		$instructions .= "\n\nEDITING PART OF A POST:\n"
+			. "To change a sentence, a link or a paragraph, use update_post_content_patch\n"
+			. "instead of sending the whole content to update_post:\n"
+			. "   1. Read the post with get_post. Copy find and anchor from its content\n"
+			. "      exactly; each must match once.\n"
+			. "   2. Pass its content_hash as if_revision, and dry run first.\n"
+			. "   3. Check the spans in the response; it does not return the content.\n"
+			. "It refuses posts built with Elementor or Beaver Builder. When you do send\n"
+			. 'whole content to update_post, pass return: "minimal" to get hashes back.';
+	}
+
+	// 1.21.0: page assets, only for the tools switched on (they ship off).
+	$asset_tool = static fn( string $tool ): bool => class_exists( 'IATO_MCP_Settings' ) && IATO_MCP_Settings::is_tool_enabled( $tool );
+	$asset_lines = [];
+	if ( $asset_tool( 'set_page_css' ) ) {
+		$asset_lines[] = "set_page_css gives one page its own CSS, printed in that page's head\n"
+			. "only. Prefer it to a <style> block in an HTML widget, but tell the site owner:\n"
+			. "this plugin prints it, so the page loses it if the plugin is deactivated,\n"
+			. "while a style block does not depend on the plugin. CSS that loads anything\n"
+			. 'from another site is refused.';
+	}
+	if ( $asset_tool( 'set_page_fonts' ) ) {
+		$asset_lines[] = "set_page_fonts loads Elementor font families on one page only. Use it\n"
+			. 'instead of @import, which is refused.';
+	}
+	if ( $asset_tool( 'create_preview_link' ) ) {
+		$asset_lines[] = "create_preview_link gives an expiring URL that shows a draft without a\n"
+			. "login: fetch it to check your work before telling the user it is done. Do\n"
+			. 'not post it anywhere public.';
+	}
+	if ( $asset_tool( 'set_page_script' ) && class_exists( 'IATO_MCP_Page_Script' ) && IATO_MCP_Page_Script::setting_on() ) {
+		$asset_lines[] = "set_page_script stores JavaScript for one page. It does not run until an\n"
+			. "administrator reads it and approves it in wp-admin, and any change waits for\n"
+			. 'approval again. Tell the user when a script needs their approval.';
+	}
+	if ( [] !== $asset_lines ) {
+		$instructions .= "\n\nPAGE ASSETS:\n" . implode( "\n", $asset_lines )
+			. "\nFor a large widget, pass return: \"minimal\" to update_elementor_widget to get\n"
+			. 'sizes and hashes back instead of the whole value.';
+	}
 
 	// New-post workflow: fires whenever any non-Gutenberg builder is active.
 	// Plain HTML in post_content renders as an unstyled orphan on builder
@@ -348,7 +442,7 @@ When get_page_builder returns 'elementor':
   3. Use update_elementor_data for full-document replacements
   4. Always pass if_revision to prevent write conflicts
   5. Always use dry_run=true before committing
-  6. update_post is only permitted for: status, title, excerpt
+  6. update_post is only permitted for: status, title, excerpt, slug, parent, menu_order, date, date_gmt, allow_future and author; content edits go through the Elementor tools.
 
 When get_page_builder returns elementor_tree_present: true, the page holds
 Elementor data but Elementor is turned off for it, so visitors see its
@@ -390,28 +484,38 @@ When get_page_builder returns 'gutenberg':
   - Content is stored as block markup in post_content
   - Standard WordPress CRUD tools apply
 END_GUTENBERG;
+		if ( $patch_on ) {
+			$instructions .= "\n  - Use update_post_content_patch to change part of a post";
+		}
 	}
 
+	// 1.22.0: their content is shortcodes in post_content, so text can be patched.
+	$shortcode_writes = static fn( string $label ): string => $patch_on
+		? "Text inside an existing {$label} post's shortcodes can be changed with\nupdate_post_content_patch; layout is edited in WP admin."
+		: "Do not attempt to write {$label} post content.";
+
 	if ( $builders['divi'] ) {
+		$divi_writes   = $shortcode_writes( 'Divi' );
 		$instructions .= "\n\n" . <<<END_DIVI
 DIVI DETECTED BUT NOT FULLY SUPPORTED:
 When get_page_builder returns 'divi', inform the user:
   'This post was built with Divi. IATO MCP does not yet have
    dedicated Divi write tools. Please edit this post directly
    in the WordPress admin until Divi support ships.'
-Do not attempt to write Divi post content.
+{$divi_writes}
 Read operations are safe.
 END_DIVI;
 	}
 
 	if ( $builders['wpbakery'] ) {
-		$instructions .= "\n\n" . <<<END_WPBAKERY
+		$wpbakery_writes = $shortcode_writes( 'WPBakery' );
+		$instructions   .= "\n\n" . <<<END_WPBAKERY
 WPBAKERY DETECTED BUT NOT FULLY SUPPORTED:
 When get_page_builder returns 'wpbakery', inform the user:
   'This post was built with WPBakery. IATO MCP does not yet
    have dedicated WPBakery write tools. Please edit this post
    directly in the WordPress admin until WPBakery support ships.'
-Do not attempt to write WPBakery post content.
+{$wpbakery_writes}
 Read operations are safe.
 END_WPBAKERY;
 	}
@@ -440,14 +544,15 @@ END_BEAVER;
  * hyphens, or wp_unique_post_slug appending "-2" on collision).
  *
  * Order of checks: type → trim/empty → length → character set → defensive
- * sanitize_title round-trip → uniqueness query.
+ * sanitize_title round-trip → uniqueness, by WordPress's own rule (1.20.0).
  *
- * @param mixed $raw     Slug as supplied by the caller.
- * @param int   $post_id Post being updated, excluded from the uniqueness check.
+ * @param mixed    $raw     Slug as supplied by the caller.
+ * @param int      $post_id Post being updated, excluded from the uniqueness check.
+ * @param int|null $parent  The parent the post will have after this call; null for its current one.
  * @return string|WP_Error Validated slug, or WP_Error with one of:
  *                         invalid_slug_format, slug_conflict.
  */
-function iato_mcp_validate_post_slug( mixed $raw, int $post_id ): string|WP_Error {
+function iato_mcp_validate_post_slug( mixed $raw, int $post_id, ?int $parent = null ): string|WP_Error {
 	if ( ! is_string( $raw ) ) {
 		return new WP_Error( 'invalid_slug_format', 'slug must be a string.' );
 	}
@@ -471,22 +576,15 @@ function iato_mcp_validate_post_slug( mixed $raw, int $post_id ): string|WP_Erro
 		return new WP_Error( 'invalid_slug_format', 'slug contains characters that WordPress would normalize. Pass a pre-normalized slug.' );
 	}
 
-	global $wpdb;
-	$conflict_id = (int) $wpdb->get_var( $wpdb->prepare(
-		"SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND ID != %d AND post_status != 'trash' LIMIT 1",
-		$slug,
-		$post_id
-	) );
-	if ( $conflict_id > 0 ) {
-		return new WP_Error(
-			'slug_conflict',
-			"Slug '{$slug}' is already used by post ID {$conflict_id}.",
-			[
-				'conflict_post_id'    => $conflict_id,
-				'conflict_post_title' => get_the_title( $conflict_id ),
-				'requested_slug'      => $slug,
-			]
-		);
+	// 1.20.0: WordPress's own rule (wp_unique_post_slug()), not a lookup across every
+	// post type. A menu item called "services" blocked a page of that slug, which
+	// WordPress itself would have accepted.
+	$post = get_post( $post_id );
+	if ( $post ) {
+		$conflict = IATO_MCP_URL_Move::slug_refusal( $slug, $post_id, (string) $post->post_type, null === $parent ? (int) $post->post_parent : $parent );
+		if ( null !== $conflict ) {
+			return $conflict;
+		}
 	}
 
 	return $slug;
@@ -535,6 +633,10 @@ function iato_mcp_page_builder_notice( string $context = 'create', int $post_id 
 	}
 
 	$action_phrase = 'update' === $context ? 'updated with plain HTML' : 'created with plain HTML';
+	// 1.22.0: Divi and WPBakery keep their content in post_content, so text inside an existing post can be patched.
+	if ( in_array( $builder, [ 'divi', 'wpbakery' ], true ) && class_exists( 'IATO_MCP_Settings' ) && IATO_MCP_Settings::is_tool_enabled( 'update_post_content_patch' ) ) {
+		return "This site uses {$label}. The post was {$action_phrase} and may not match your site's existing post format. {$label} layouts cannot be built via MCP — direct the user to edit this post in WP admin to match site styling. To change text inside an existing {$label} post, use update_post_content_patch.";
+	}
 	return "This site uses {$label}. The post was {$action_phrase} and may not match your site's existing post format. {$label} content cannot currently be written via MCP — direct the user to edit this post in WP admin to match site styling.";
 }
 
@@ -551,6 +653,7 @@ function iato_mcp_activate() {
 	// reactivations run only the steps the site has not seen.
 	IATO_MCP_Schema::run();
 	IATO_MCP_Schema::maybe_repair( true );
+	IATO_MCP_Connections::retry_seed();
 	update_option( 'iato_mcp_show_wizard', true );
 
 	// Clear stale suggestion generation transients so a fresh install/update
@@ -571,6 +674,10 @@ function iato_mcp_deactivate() {
 	delete_transient( 'iato_mcp_dashboard_data' );
 	// The daily receipt cleanup; rescheduled on the first request after reactivation.
 	IATO_MCP_Receipt_Retention::unschedule();
+	IATO_MCP_Media_Chunks::unschedule();
 	IATO_MCP_Element_Cache_Guard::unschedule();
+	IATO_MCP_Connections::unschedule();
+	// 1.21.0: page scripts stop with the plugin; cached pages must not keep them.
+	IATO_MCP_Page_Script::purge_all();
 }
 register_deactivation_hook( __FILE__, 'iato_mcp_deactivate' );

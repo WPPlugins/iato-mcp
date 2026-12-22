@@ -28,10 +28,14 @@ class IATO_MCP_Settings {
 		'get_site_info',
 		'get_site_settings',
 		'update_site_settings',
+		'get_custom_css',
+		'update_custom_css',
+		'update_user_profile',
 		'get_posts',
 		'get_post',
 		'create_post',
 		'update_post',
+		'update_post_content_patch',
 		'search_posts',
 		'get_seo_data',
 		'update_seo_data',
@@ -82,6 +86,17 @@ class IATO_MCP_Settings {
 		'set_page_settings',
 		'set_featured_image',
 		'create_media',
+		'media_upload_start',
+		'media_upload_chunk',
+		'media_upload_finish',
+		// Page assets (v1.21.0): ship switched off, see DEFAULT_OFF_TOOLS.
+		'get_page_css',
+		'set_page_css',
+		'get_page_fonts',
+		'set_page_fonts',
+		'create_preview_link',
+		'get_page_script',
+		'set_page_script',
 		// IATO bridge (require API key).
 		'get_iato_sitemap',
 		'get_iato_nav_audit',
@@ -173,6 +188,36 @@ class IATO_MCP_Settings {
 			'create_elementor_template',
 			'set_elementor_template_conditions',
 		],
+		// v1.19.0 — chunked image uploads, the theme's Additional CSS, user profiles.
+		'1.19.0' => [
+			'media_upload_start',
+			'media_upload_chunk',
+			'media_upload_finish',
+			'get_custom_css',
+			'update_custom_css',
+			'update_user_profile',
+		],
+		// v1.22.0 — edit part of a post's content.
+		'1.22.0' => [
+			'update_post_content_patch',
+		],
+	];
+
+	/**
+	 * Tools that ship switched off (1.21.0): on a fresh install, where the saved list is
+	 * empty and every other tool counts as on, these count as off; on an upgrade they
+	 * are not backfilled, so a saved list does not hold them. An administrator turns
+	 * them on in the Tools card. Never add one of these to TOOL_MIGRATION_BACKFILL.
+	 * Switching one off hides the tool only: what it stored keeps working.
+	 */
+	public const DEFAULT_OFF_TOOLS = [
+		'get_page_css',
+		'set_page_css',
+		'get_page_fonts',
+		'set_page_fonts',
+		'create_preview_link',
+		'get_page_script',
+		'set_page_script',
 	];
 
 	/** Tools that require the IATO API key before they'll be registered. */
@@ -192,14 +237,18 @@ class IATO_MCP_Settings {
 	];
 
 	/** Tool descriptions for UI display. */
-	private const TOOL_DESCRIPTIONS = [
+	public const TOOL_DESCRIPTIONS = [
 		'get_site_info'            => 'Basic site information and health',
 		'get_site_settings'        => 'WordPress settings (admin only)',
 		'update_site_settings'     => 'Set site title, tagline, home page, icon and logo (admin only)',
+		'update_user_profile'      => 'Change the public fields of a user\'s profile, such as the display name',
+		'get_custom_css'           => 'Read the theme\'s Additional CSS',
+		'update_custom_css'        => 'Set the theme\'s Additional CSS, without off-site loads (admin only)',
 		'get_posts'                => 'List published posts with filters',
 		'get_post'                 => 'Single post details and meta',
 		'create_post'              => 'Create new posts and pages',
 		'update_post'              => 'Edit existing post content',
+		'update_post_content_patch' => 'Edit part of a post\'s content',
 		'search_posts'             => 'Full-text search across posts',
 		'get_seo_data'             => 'Read SEO meta fields',
 		'update_seo_data'          => 'Update SEO titles and descriptions',
@@ -239,7 +288,10 @@ class IATO_MCP_Settings {
 		'update_post_meta'         => 'Write a single post meta key (allowlist/denylist enforced; force=true to override)',
 		'set_page_settings'        => 'Set per-post theme + Elementor page settings (hide title, sidebar layout, etc.)',
 		'set_featured_image'       => 'Set or clear a post\'s featured image',
-		'create_media'             => 'Upload an image to the media library — base64 for tiny assets (~4 KB), URL ingestion for anything larger (own host implicitly trusted)',
+		'create_media'             => 'Upload an image to the media library — base64 for tiny assets (~3 KB), the chunked upload tools or URL ingestion for anything larger',
+		'media_upload_start'       => 'Start a chunked image upload, for anything over about 3 KB',
+		'media_upload_chunk'       => 'Send one chunk of an image upload',
+		'media_upload_finish'      => 'Finish a chunked upload: checks it and creates the attachment',
 		'get_iato_sitemap'         => 'Full site hierarchy with WordPress post IDs attached',
 		'get_iato_nav_audit'       => 'Audit menus and identify orphan pages in one call',
 		'get_iato_orphan_pages'    => 'Pages not linked from any navigation menu',
@@ -255,23 +307,32 @@ class IATO_MCP_Settings {
 		'list_elementor_templates' => 'Enumerate Theme Builder templates with their Display Conditions parsed (admin only — manage_options)',
 		'create_elementor_template' => 'Create a Theme Builder header, footer or other template (admin only; most types need Elementor Pro)',
 		'set_elementor_template_conditions' => 'Set where a Theme Builder template shows (admin only; needs Elementor Pro)',
+		'get_page_css'             => 'Read the CSS set for one page',
+		'set_page_css'             => 'Set CSS printed on one page only, without off-site loads (administrators and editors). The plugin prints it: deactivating the plugin takes it off the page',
+		'get_page_fonts'           => 'Read the fonts loaded on one page',
+		'set_page_fonts'           => 'Load Elementor font families on one page only (needs Elementor)',
+		'create_preview_link'      => 'Make an expiring link that shows a draft without a login, so an AI client can check its work',
+		'get_page_script'          => 'Read whether one page\'s script is waiting for approval or running',
+		'set_page_script'          => 'Store JavaScript for one page; it runs only after an administrator approves it in wp-admin (also needs "Allow page scripts")',
 	];
 
 	/** Tool groupings for UI categories. */
-	private const TOOL_CATEGORIES = [
-		'Content'       => [ 'get_posts', 'get_post', 'create_post', 'update_post', 'search_posts', 'get_post_meta', 'update_post_meta', 'set_page_settings', 'set_featured_image' ],
-		'Site'          => [ 'get_site_info', 'get_site_settings', 'update_site_settings' ],
+	public const TOOL_CATEGORIES = [
+		'Content'       => [ 'get_posts', 'get_post', 'create_post', 'update_post', 'update_post_content_patch', 'search_posts', 'get_post_meta', 'update_post_meta', 'set_page_settings', 'set_featured_image' ],
+		'Site'          => [ 'get_site_info', 'get_site_settings', 'update_site_settings', 'get_custom_css', 'update_custom_css' ],
 		'SEO'           => [ 'get_seo_data', 'update_seo_data', 'update_canonical', 'update_structured_data' ],
-		'Media'         => [ 'get_media', 'update_alt_text', 'create_media' ],
+		'Media'         => [ 'get_media', 'update_alt_text', 'create_media', 'media_upload_start', 'media_upload_chunk', 'media_upload_finish' ],
 		'Navigation'    => [ 'get_menus', 'get_menu_items', 'update_menu_item', 'create_menu_item', 'delete_menu_item', 'update_menu_item_details', 'create_menu', 'assign_menu_location' ],
 		'Taxonomy'      => [ 'get_terms', 'assign_term', 'create_term', 'update_term', 'delete_term', 'update_taxonomy' ],
 		'Redirects'     => [ 'update_redirect' ],
 		'Comments'      => [ 'get_comments' ],
+		'Users'         => [ 'update_user_profile' ],
 		'Safety'        => [ 'rollback' ],
 		'Elementor'     => [ 'get_page_builder', 'get_elementor_data', 'update_elementor_data' ],
 		'Elementor v2'  => [ 'list_elementor_widgets', 'get_elementor_widget', 'update_elementor_widget', 'update_elementor_patch', 'update_elementor_widgets_bulk', 'find_elementor_widgets', 'set_heading_level', 'set_widget_setting', 'resolve_url', 'list_elementor_templates', 'create_elementor_template', 'set_elementor_template_conditions' ],
 		'IATO Platform' => [ 'get_iato_sitemap', 'get_iato_nav_audit', 'get_iato_orphan_pages', 'get_iato_taxonomy', 'get_iato_seo_fixes', 'get_iato_content_gaps', 'get_iato_broken_links', 'get_iato_suggestions', 'get_iato_perf_report' ],
 		'Crawl Management' => [ 'start_iato_crawl', 'get_iato_crawl_status', 'list_iato_crawls' ],
+		'Page assets'   => [ 'get_page_css', 'set_page_css', 'get_page_fonts', 'set_page_fonts', 'create_preview_link', 'get_page_script', 'set_page_script' ],
 	];
 
 	/** Page hook suffix returned by add_options_page(). */
@@ -334,12 +395,17 @@ class IATO_MCP_Settings {
 		// submit keep their previous state (see includes/tools-selection.php).
 		// $bridge_gated reflects the key as it was when the form was rendered,
 		// i.e. before this request saved it.
-		$tools = iato_mcp_merge_gated_tools(
+		$tools_before = array_values( array_filter( self::TOOL_NAMES, [ self::class, 'is_tool_enabled' ] ) );
+		$tools        = iato_mcp_merge_gated_tools(
 			self::sanitize_tools( $tools_raw, false ),
 			get_option( 'iato_mcp_tools', [] ),
 			'' === $api_key_before
 		);
 		update_option( 'iato_mcp_tools', $tools );
+		// 1.21.1: clients read the tool list when they connect, and this server has
+		// no stream on which to tell them it changed (notifications/tools/list_changed).
+		$tools_after   = array_values( array_filter( self::TOOL_NAMES, [ self::class, 'is_tool_enabled' ] ) );
+		$tools_changed = $tools_before !== $tools_after;
 
 		// WordPress Abilities exposure toggle (hidden value=0 sibling pattern,
 		// see the media URL toggle below for why rest_sanitize_boolean suffices).
@@ -359,6 +425,12 @@ class IATO_MCP_Settings {
 			? rest_sanitize_boolean( wp_unslash( $_POST['iato_mcp_inline_markup_enabled'] ) )
 			: false;
 		update_option( 'iato_mcp_inline_markup_enabled', self::sanitize_bool_flag( $inline_markup_enabled ) );
+		// Page scripts (1.21.0): off unless the box is ticked. Changing it purges every
+		// page with a script (IATO_MCP_Page_Script::setting_changed()).
+		$page_scripts_enabled = isset( $_POST['iato_mcp_page_scripts_enabled'] )
+			? rest_sanitize_boolean( wp_unslash( $_POST['iato_mcp_page_scripts_enabled'] ) )
+			: false;
+		update_option( 'iato_mcp_page_scripts_enabled', self::sanitize_bool_flag( $page_scripts_enabled ) );
 
 		// Media uploads — URL source toggle. The render emits a hidden value=0
 		// sibling so the key is always present in $_POST regardless of checkbox
@@ -390,14 +462,18 @@ class IATO_MCP_Settings {
 		update_option( 'iato_mcp_media_upload_rate_limit', $rate_limit );
 
 		wp_send_json_success( [
-			'message' => __( 'Settings saved.', 'iato-mcp' ),
+			'message' => $tools_changed
+				? __( 'Settings saved. AI clients read the tool list when they connect: reconnect the connector in your AI client to see the tools you turned on or off.', 'iato-mcp' )
+				: __( 'Settings saved.', 'iato-mcp' ),
 			'values'  => [
 				'api_key_length'      => strlen( $api_key ),
 				'crawl_id'            => $crawl_id,
 				'tools_enabled'       => count( $tools ),
+				'tools_changed'       => $tools_changed,
 				'abilities_enabled'   => $abilities_enabled,
 				'cache_purge_enabled' => $cache_purge_enabled,
 				'inline_markup_enabled' => $inline_markup_enabled,
+				'page_scripts_enabled' => $page_scripts_enabled,
 				'media_url_enabled'   => $media_url_enabled,
 				'media_hosts_count'   => count( $host_list ),
 				'media_max_bytes'     => $max_bytes,
@@ -473,9 +549,10 @@ class IATO_MCP_Settings {
 	public static function is_tool_enabled( string $tool_name ): bool {
 		$enabled = get_option( 'iato_mcp_tools', [] );
 
-		// If option is empty (fresh install), all tools are enabled.
+		// If option is empty (fresh install), all tools are enabled, except those
+		// that ship switched off (1.21.0).
 		if ( empty( $enabled ) ) {
-			return true;
+			return ! in_array( $tool_name, self::DEFAULT_OFF_TOOLS, true );
 		}
 
 		return in_array( $tool_name, $enabled, true );
@@ -538,6 +615,11 @@ class IATO_MCP_Settings {
 			'default'           => '1',
 		] );
 		register_setting( self::OPTION_GROUP, 'iato_mcp_inline_markup_enabled', [
+			'type'              => 'string',
+			'sanitize_callback' => [ self::class, 'sanitize_bool_flag' ],
+			'default'           => '0',
+		] );
+		register_setting( self::OPTION_GROUP, 'iato_mcp_page_scripts_enabled', [
 			'type'              => 'string',
 			'sanitize_callback' => [ self::class, 'sanitize_bool_flag' ],
 			'default'           => '0',
@@ -674,7 +756,7 @@ class IATO_MCP_Settings {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only view switcher; no state mutation occurs from this parameter.
 		$active_tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'general';
-		if ( ! in_array( $active_tab, [ 'general', 'diagnostics' ], true ) ) {
+		if ( ! in_array( $active_tab, [ 'general', IATO_MCP_Connections_Admin::TAB, 'diagnostics', IATO_MCP_Page_Assets_Admin::TAB ], true ) ) {
 			$active_tab = 'general';
 		}
 
@@ -683,13 +765,21 @@ class IATO_MCP_Settings {
 				'label' => __( 'General', 'iato-mcp' ),
 				'url'   => admin_url( 'options-general.php?page=' . self::PAGE_SLUG ),
 			],
+			IATO_MCP_Connections_Admin::TAB => [
+				'label' => __( 'Connections', 'iato-mcp' ),
+				'url'   => IATO_MCP_Connections_Admin::url(),
+			],
 			'diagnostics' => [
 				'label' => __( 'Diagnostics', 'iato-mcp' ),
 				'url'   => admin_url( 'options-general.php?page=' . self::PAGE_SLUG . '&tab=diagnostics' ),
 			],
+			IATO_MCP_Page_Assets_Admin::TAB => [
+				'label' => __( 'Page assets', 'iato-mcp' ),
+				'url'   => IATO_MCP_Page_Assets_Admin::url(),
+			],
 		];
 
-		if ( 'diagnostics' === $active_tab ) {
+		if ( 'general' !== $active_tab ) {
 			?>
 			<div class="iato-wrap">
 				<div class="iato-header">
@@ -709,7 +799,15 @@ class IATO_MCP_Settings {
 				</h2>
 
 				<?php settings_errors(); ?>
-				<?php IATO_MCP_Diagnostics::render(); ?>
+				<?php
+				if ( 'diagnostics' === $active_tab ) {
+					IATO_MCP_Diagnostics::render();
+				} elseif ( IATO_MCP_Connections_Admin::TAB === $active_tab ) {
+					IATO_MCP_Connections_Admin::render();
+				} else {
+					IATO_MCP_Page_Assets_Admin::render();
+				}
+				?>
 			</div>
 			<?php
 			return;
@@ -762,7 +860,7 @@ class IATO_MCP_Settings {
 			],
 		], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
 
-		$enabled_count = $all_on ? count( self::TOOL_NAMES ) : count( $enabled );
+		$enabled_count = $all_on ? count( self::TOOL_NAMES ) - count( self::DEFAULT_OFF_TOOLS ) : count( array_intersect( (array) $enabled, self::TOOL_NAMES ) );
 		$total_count   = count( self::TOOL_NAMES );
 
 		?>
@@ -832,7 +930,7 @@ class IATO_MCP_Settings {
 									<?php esc_html_e( 'Regenerate', 'iato-mcp' ); ?>
 								</a>
 							</div>
-							<p class="iato-hint"><?php esc_html_e( 'Used in the Authorization: Bearer header. Keep this secret.', 'iato-mcp' ); ?></p>
+							<p class="iato-hint"><?php esc_html_e( 'Used in the Authorization: Bearer header. Keep this secret.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url( [ 'connection' => IATO_MCP_Connections::SITE_KEY ] ) ); ?>"><?php esc_html_e( 'Choose what it may do', 'iato-mcp' ); ?></a></p>
 						</div>
 					</div>
 
@@ -993,7 +1091,7 @@ class IATO_MCP_Settings {
 							?>
 						</span>
 					</div>
-					<p class="iato-card-desc"><?php esc_html_e( 'Choose which MCP tools are available to AI clients.', 'iato-mcp' ); ?></p>
+					<p class="iato-card-desc"><?php esc_html_e( 'Choose which MCP tools are available to AI clients. AI clients read this list when they connect: after a change, reconnect the connector in your AI client to see it.', 'iato-mcp' ); ?></p>
 
 					<?php foreach ( self::TOOL_CATEGORIES as $category => $tools ) :
 						$is_iato_category = in_array( $category, [ 'IATO Platform', 'Crawl Management' ], true );
@@ -1035,7 +1133,7 @@ class IATO_MCP_Settings {
 							<?php endif; ?>
 							<div class="iato-tool-grid">
 								<?php foreach ( $tools as $tool ) :
-									$checked = $all_on || in_array( $tool, $enabled, true );
+									$checked = $all_on ? ! in_array( $tool, self::DEFAULT_OFF_TOOLS, true ) : in_array( $tool, $enabled, true );
 									$desc    = self::TOOL_DESCRIPTIONS[ $tool ] ?? '';
 								?>
 									<?php if ( $category_gated && $checked ) : ?>
@@ -1169,6 +1267,18 @@ class IATO_MCP_Settings {
 							<p class="iato-hint"><?php esc_html_e( 'Applies to the Elementor HTML widget only, and only when the connection\'s WordPress user holds both unfiltered_html and manage_options. Scripts, event attributes, javascript: URLs, foreignObject, @import and off-site url() are still removed. Needs WordPress 6.5 or later.', 'iato-mcp' ); ?></p>
 						</div>
 					</div>
+
+					<div class="iato-field-row">
+						<label class="iato-label" for="iato_mcp_page_scripts_enabled"><?php esc_html_e( 'Page scripts', 'iato-mcp' ); ?></label>
+						<div class="iato-field-value">
+							<input type="hidden" name="iato_mcp_page_scripts_enabled" value="0" />
+							<label style="display:inline-flex;align-items:center;gap:8px;">
+								<input type="checkbox" name="iato_mcp_page_scripts_enabled" id="iato_mcp_page_scripts_enabled" value="1" <?php checked( IATO_MCP_Page_Script::setting_on() ); ?> />
+								<span><?php esc_html_e( 'Allow page scripts (each one approved in wp-admin before it runs)', 'iato-mcp' ); ?></span>
+							</label>
+							<p class="iato-hint"><?php esc_html_e( 'Lets an administrator\'s AI client store JavaScript for one page with set_page_script, which also has to be switched on under Tools. Nothing runs until an administrator reads the script and approves it, with their password, under Page assets; any change waits for approval again. Turning this off stops every page script.', 'iato-mcp' ); ?></p>
+						</div>
+					</div>
 				</div>
 
 				<div class="iato-submit">
@@ -1207,6 +1317,7 @@ class IATO_MCP_Settings {
 		wp_register_script( 'iato-mcp-admin-settings', false, [], IATO_MCP_VERSION, true );
 		wp_enqueue_script( 'iato-mcp-admin-settings' );
 		wp_add_inline_script( 'iato-mcp-admin-settings', self::get_inline_scripts() );
+		wp_add_inline_script( 'iato-mcp-admin-settings', IATO_MCP_Connections_Admin::get_inline_script() );
 		wp_localize_script( 'iato-mcp-admin-settings', 'iatoMcpSettings', [
 			'ajaxUrl'      => admin_url( 'admin-ajax.php' ),
 			'testKeyNonce' => wp_create_nonce( 'iato_mcp_test_api_key' ),
@@ -2381,7 +2492,7 @@ JS;
 					?>
 				</span>
 			</div>
-			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the administrator who approved it, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?></p>
+			<p class="iato-card-desc"><?php esc_html_e( 'AI clients that connected through OAuth (for example the Claude connector). Each one holds its own token, acts as the administrator who approved it, and can be revoked here without affecting the other connections or the API key above.', 'iato-mcp' ); ?> <a href="<?php echo esc_url( IATO_MCP_Connections_Admin::url() ); ?>"><?php esc_html_e( 'Choose what each one may do', 'iato-mcp' ); ?></a></p>
 
 			<?php if ( empty( $grants ) ) : ?>
 				<p class="iato-hint"><?php esc_html_e( 'No OAuth clients are connected.', 'iato-mcp' ); ?></p>
@@ -2470,7 +2581,8 @@ JS;
 			add_settings_error( 'iato_mcp_oauth', 'iato_mcp_oauth_revoke_noop', __( 'That connection was already revoked or had expired.', 'iato-mcp' ), 'error' );
 		}
 		set_transient( 'settings_errors', get_settings_errors(), 30 );
-		wp_safe_redirect( admin_url( 'options-general.php?page=' . self::PAGE_SLUG . '&settings-updated=true' ) );
+		$from_connections = IATO_MCP_Connections_Admin::TAB === ( $_POST['return_tab'] ?? '' ); // 1.23.0
+		wp_safe_redirect( $from_connections ? IATO_MCP_Connections_Admin::url( [ 'settings-updated' => 'true' ] ) : admin_url( 'options-general.php?page=' . self::PAGE_SLUG . '&settings-updated=true' ) );
 		exit;
 	}
 

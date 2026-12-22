@@ -62,6 +62,14 @@ class IATO_MCP_Rollback {
 			return $auth_check;
 		}
 
+		// 1.23.0: this route does what the rollback tool does, so a connection that may not
+		// use the tool may not use this either.
+		$refusal = IATO_MCP_Connection_Policy::refuse_connection() ?? IATO_MCP_Connection_Policy::refuse_tool( 'rollback' );
+		if ( null !== $refusal ) {
+			IATO_MCP_Connection_Policy::log( 'rollback', $refusal );
+			return $refusal;
+		}
+
 		if ( ! preg_match( '/^wr_[a-f0-9]{16}$/', $change_id ) ) {
 			return new WP_Error( 'invalid_change_id', 'change_id must match ^wr_[a-f0-9]{16}$', [ 'status' => 400 ] );
 		}
@@ -120,6 +128,11 @@ class IATO_MCP_Rollback {
 
 	/** Set by a restore that did what it could and has something to add to the response (1.17.0). */
 	private static ?string $restore_warning = null;
+
+	/** For restores in other classes (1.20.0): a rollback that happened, with something to add. */
+	public static function warn( string $warning ): void {
+		self::$restore_warning = null === self::$restore_warning ? $warning : self::$restore_warning . ' ' . $warning;
+	}
 
 	/**
 	 * May the authenticated caller roll back this receipt? Object-level where
@@ -241,6 +254,15 @@ class IATO_MCP_Rollback {
 		$is_tree   = 'elementor_widget' === $receipt['target_type'];
 		$is_atomic = IATO_MCP_Elementor_Atomic_Writer::RECEIPT_TYPE === $receipt['target_type'];
 		$restore   = [ 'restored_value' => $before ];
+		if ( IATO_MCP_Custom_CSS::RECEIPT === $receipt['target_type'] ) {
+			$restore = [ 'restored_value' => IATO_MCP_Custom_CSS::restore_view( $before ) ];
+		}
+		if ( IATO_MCP_Page_CSS::RECEIPT === $receipt['target_type'] ) {
+			$restore = [ 'restored_value' => IATO_MCP_Page_CSS::restore_view( $before ) ];
+		}
+		if ( IATO_MCP_Page_Script::RECEIPT === $receipt['target_type'] ) {
+			$restore = [ 'restored_value' => IATO_MCP_Page_Script::restore_view( $before ) ];
+		}
 		if ( $is_atomic ) {
 			// 1.14.0: one atomic element's settings, shown in plain form.
 			$restore = [ 'restored_value' => IATO_MCP_Elementor_Atomic_Writer::restore_view( $receipt ) ];
@@ -281,7 +303,7 @@ class IATO_MCP_Rollback {
 		if ( $dry_run ) {
 			return [ 'dry_run' => true, 'would_roll_back' => 'conflict' !== $check['status'] || $force ]
 				+ $base
-				+ ( $is_tree ? [ 'would_restore_revision' => $restore['restored_revision'] ] + ( isset( $restore['restored'] ) ? [ 'would_restore' => $restore['restored'] ] : [] ) : [ 'would_restore' => $is_atomic ? $restore['restored_value'] : $before ] )
+				+ ( $is_tree ? [ 'would_restore_revision' => $restore['restored_revision'] ] + ( isset( $restore['restored'] ) ? [ 'would_restore' => $restore['restored'] ] : [] ) : [ 'would_restore' => $is_atomic || in_array( $receipt['target_type'], [ IATO_MCP_Custom_CSS::RECEIPT, IATO_MCP_Page_CSS::RECEIPT, IATO_MCP_Page_Script::RECEIPT ], true ) ? $restore['restored_value'] : $before ] )
 				+ ( $is_tree ? self::content_refresh_preview( $post_id, $before ) : [] )
 				+ [ 'conflict_check' => $report ];
 		}
@@ -338,11 +360,18 @@ class IATO_MCP_Rollback {
 
 		// The stored copy was removed by the retention cleanup. Checked first: an
 		// emptied before value must never be read as "there was nothing before".
+		if ( ! empty( $receipt['pruned_at'] ) && IATO_MCP_Page_Script::RECEIPT === $type ) {
+			return new WP_Error( 'rollback_unavailable', sprintf( 'The copy of the script this change replaced was removed on %s, when the receipt became older than the retention period. Send it again with set_page_script.', (string) $receipt['pruned_at'] ), [ 'status' => 409, 'pruned_at' => (string) $receipt['pruned_at'] ] );
+		}
 		if ( ! empty( $receipt['pruned_at'] ) ) {
 			return new WP_Error(
 				'rollback_unavailable',
 				sprintf(
-					'The copy of the page this change replaced was removed on %s, when the receipt became older than the retention period. Restore the page in Elementor under History > Revisions.',
+					IATO_MCP_Custom_CSS::RECEIPT === $type || IATO_MCP_Page_CSS::RECEIPT === $type
+						? ( IATO_MCP_Page_CSS::RECEIPT === $type
+							? 'The copy of the page CSS this change replaced was removed on %s, when the receipt became older than the retention period. Send the CSS again with set_page_css.'
+							: 'The copy of the CSS this change replaced was removed on %s, when the receipt became older than the retention period. Restore it from the revisions of Additional CSS in the Customizer.' )
+						: 'The copy of the page this change replaced was removed on %s, when the receipt became older than the retention period. Restore the page in Elementor under History > Revisions.',
 					(string) $receipt['pruned_at']
 				),
 				[ 'status' => 409, 'pruned_at' => (string) $receipt['pruned_at'] ]
@@ -362,6 +391,55 @@ class IATO_MCP_Rollback {
 				return $why;
 			}
 		}
+		if ( 'post' === $type && 'date' === $field && '' === (string) ( IATO_MCP_Rollback_Conflict::json_array( $before )['date'] ?? '' ) ) {
+			return new WP_Error( 'rollback_unavailable', 'This receipt holds no date to restore.', [ 'status' => 409 ] );
+		}
+		if ( 'post' === $type && IATO_MCP_URL_Move::FIELD === $field ) {
+			$why = IATO_MCP_URL_Move::rollback_unavailable( $receipt );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( IATO_MCP_Permalinks::RECEIPT === $type ) {
+			$why = IATO_MCP_Permalinks::rollback_unavailable( $receipt );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( 'post' === $type && 'author' === $field && (int) $before > 0 && ! get_userdata( (int) $before ) ) {
+			return new WP_Error(
+				'rollback_unavailable',
+				sprintf( 'The previous author, user %d, no longer exists. Choose another author with update_post.', (int) $before ),
+				[ 'status' => 409 ]
+			);
+		}
+		if ( IATO_MCP_User_Profile::RECEIPT === $type ) {
+			$why = IATO_MCP_User_Profile::rollback_unavailable( $before );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( IATO_MCP_Custom_CSS::RECEIPT === $type ) {
+			$why = IATO_MCP_Custom_CSS::rollback_unavailable( $before );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( IATO_MCP_Page_CSS::RECEIPT === $type ) {
+			$why = IATO_MCP_Page_CSS::rollback_unavailable( (int) ( $receipt['post_id'] ?? 0 ) );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( IATO_MCP_Page_Script::RECEIPT === $type ) {
+			$why = IATO_MCP_Page_Script::rollback_unavailable( (int) ( $receipt['post_id'] ?? 0 ) );
+			if ( null !== $why ) {
+				return $why;
+			}
+		}
+		if ( IATO_MCP_Page_Fonts::RECEIPT === $type && ! get_post( (int) ( $receipt['post_id'] ?? 0 ) ) ) {
+			return new WP_Error( 'rollback_unavailable', 'The post these fonts belonged to no longer exists.', [ 'status' => 409 ] );
+		}
 		if ( 'site_setting' === $type ) {
 			$why = self::site_setting_unavailable( $field, $before );
 			if ( null !== $why ) {
@@ -379,6 +457,11 @@ class IATO_MCP_Rollback {
 			if ( null !== $why ) {
 				return $why;
 			}
+		}
+		// 1.21.0: page assets and preview links are written by their own tools only, which
+		// check what they store; an older post_meta receipt must not put one back.
+		if ( 'post_meta' === $type && ( 0 === stripos( $field, '_iato_mcp_page_' ) || 0 === stripos( $field, '_iato_mcp_preview_' ) ) ) {
+			return new WP_Error( 'rollback_unavailable', "This receipt would write {$field}, which only its own tool may write.", [ 'status' => 409 ] );
 		}
 		if ( 'post_meta' === $type && ! empty( $receipt['post_id'] ) ) {
 			$key_check = IATO_MCP_Meta_Policy::check_stored_key( (int) $receipt['post_id'], $field );
@@ -415,7 +498,12 @@ class IATO_MCP_Rollback {
 			case 'page':
 				return self::rollback_page( $field, $post_id, $before_value );
 			case 'post':
+				if ( IATO_MCP_URL_Move::FIELD === $field ) {
+					return IATO_MCP_URL_Move::rollback( $receipt );
+				}
 				return self::rollback_post( $field, $post_id, $before_value );
+			case IATO_MCP_Permalinks::RECEIPT:
+				return IATO_MCP_Permalinks::rollback( $receipt );
 			case 'image':
 				return self::rollback_image( $field, $post_id, $before_value );
 			case 'menu_item':
@@ -432,6 +520,19 @@ class IATO_MCP_Rollback {
 				return self::rollback_redirect( $field, $before_value );
 			case 'site_setting':
 				return self::rollback_site_setting( $field, $before_value );
+			case IATO_MCP_Custom_CSS::RECEIPT:
+				return IATO_MCP_Custom_CSS::restore( $before_value );
+			case IATO_MCP_Page_CSS::RECEIPT:
+				return IATO_MCP_Page_CSS::restore( (int) $post_id, $before_value );
+			case IATO_MCP_Page_Fonts::RECEIPT:
+				return IATO_MCP_Page_Fonts::restore( (int) $post_id, $before_value );
+			case IATO_MCP_Page_Script::RECEIPT:
+				return IATO_MCP_Page_Script::restore( (int) $post_id, $before_value );
+			case IATO_MCP_Preview_Link::RECEIPT:
+				// Rolling a link back revokes it; one already expired or revoked counts as gone.
+				return IATO_MCP_Preview_Link::revoke( (int) $post_id, (string) ( IATO_MCP_Rollback_Conflict::json_array( $receipt['after_value'] ?? null )['link_id'] ?? '' ) );
+			case IATO_MCP_User_Profile::RECEIPT:
+				return IATO_MCP_User_Profile::restore( $before_value );
 			case 'post_meta':
 				return self::rollback_post_meta( $field, $post_id, $before_value );
 			case 'attachment':
@@ -662,7 +763,7 @@ class IATO_MCP_Rollback {
 			IATO_MCP_Site_Image::sync_kit( 'custom_logo', $id );
 			return true;
 		}
-		update_option( $field, null === $before_value ? '' : (string) $before_value ); // update_option() does not unslash
+		IATO_MCP_Elementor_Adapter::update_site_option( $field, null === $before_value ? '' : (string) $before_value );
 		if ( 'site_icon' === $field ) {
 			IATO_MCP_Site_Image::sync_kit( 'site_icon', (int) $before_value );
 		}
@@ -916,12 +1017,28 @@ class IATO_MCP_Rollback {
 			return true;
 		}
 
+		if ( 'date' === $field ) {
+			$date   = IATO_MCP_Rollback_Conflict::json_array( $before_value );
+			$result = IATO_MCP_Auth::update_post_fields(
+				[
+					'ID'            => $post_id,
+					'post_date'     => (string) ( $date['date'] ?? '' ),
+					'post_date_gmt' => (string) ( $date['date_gmt'] ?? '' ),
+					'post_status'   => (string) ( $date['status'] ?? $post->post_status ),
+					'edit_date'     => true,
+				],
+				true
+			);
+			return is_wp_error( $result ) ? $result : true;
+		}
+
 		$post_key = match ( $field ) {
 			'title'   => 'post_title',
 			'content' => 'post_content',
 			'excerpt' => 'post_excerpt',
 			'status'  => 'post_status',
 			'slug'    => 'post_name',
+			'author'  => 'post_author',
 			default   => null,
 		};
 

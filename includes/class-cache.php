@@ -43,6 +43,7 @@ class IATO_MCP_Cache {
 	public const WRITE_TOOLS = [
 		'create_post',
 		'update_post',
+		'update_post_content_patch',
 		'update_seo_data',
 		'update_alt_text',
 		'create_media',
@@ -73,10 +74,19 @@ class IATO_MCP_Cache {
 		'set_page_settings',
 		'set_featured_image',
 		'update_site_settings',
+		'media_upload_start',
+		'media_upload_chunk',
+		'media_upload_finish',
+		'update_custom_css',
+		'update_user_profile',
+		'set_page_css',
+		'set_page_fonts',
+		'create_preview_link',
+		'set_page_script',
 	];
 
 	/** Receipt types whose change shows on every page. */
-	private const SITE_WIDE_TARGETS = [ 'menu_item', 'menu', 'menu_location', 'elementor_template', 'taxonomy', 'redirect', 'site_setting' ];
+	private const SITE_WIDE_TARGETS = [ 'menu_item', 'menu', 'menu_location', 'elementor_template', 'taxonomy', 'redirect', 'site_setting', 'custom_css', 'user_profile', 'permalinks' ];
 
 	/**
 	 * Post types other pages render, so their own URL says nothing about what is
@@ -161,6 +171,10 @@ class IATO_MCP_Cache {
 				self::$pending['all'] = true; // the post is trashed; its URL is gone
 				return;
 			}
+			if ( 'post' === $type && 'date' === $field && 'publish' === ( IATO_MCP_Rollback_Conflict::json_array( $receipt['before_value'] ?? null )['status'] ?? '' ) ) {
+				self::$pending['all'] = true; // it goes back on the site
+				return;
+			}
 			self::add_target( $type, $id, $field, $receipt['after_value'] ?? null );
 		} catch ( \Throwable $e ) {
 			self::$pending['all'] = true;
@@ -205,7 +219,14 @@ class IATO_MCP_Cache {
 			return;
 		}
 		// The URL cached under the old slug or status cannot be derived from the post any more.
-		if ( 'post' === $type && ( 'slug' === $field || ( 'status' === $field && 'publish' === $before ) ) ) {
+		// A new parent (1.20.0) moves every page under it too, and menus, breadcrumbs and
+		// page lists show the order.
+		if ( 'post' === $type && ( 'slug' === $field || 'page_attributes' === $field || ( 'status' === $field && 'publish' === $before ) ) ) {
+			self::$pending['all'] = true;
+			return;
+		}
+		// Archives, listings and bylines change, and a date can be in the URL.
+		if ( 'post' === $type && ( 'date' === $field || 'author' === $field ) && ( 'publish' === get_post_status( $post_id ) || 'publish' === ( IATO_MCP_Rollback_Conflict::json_array( $before )['status'] ?? '' ) ) ) {
 			self::$pending['all'] = true;
 			return;
 		}

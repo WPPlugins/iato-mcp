@@ -422,6 +422,14 @@ class IATO_MCP_Elementor_Adapter {
 	 *
 	 * Implements: add, remove, replace, move, copy, test.
 	 * Strict path semantics: replace/remove/move/copy fail on missing paths.
+	 * add, copy and move insert into a list at an index, as RFC 6902 says (1.21.1:
+	 * they replaced the element there until then), and each op on a list item
+	 * reports the list as it is afterwards (`list`, `from_list`).
+	 *
+	 * Each op that sets a value also carries `_stored_at`, where annotate_stored()
+	 * finds it in the stored tree: its element's id and the path inside it, so a
+	 * later op that shifts the list does not send it to another element.
+	 * annotate_stored() removes the key.
 	 *
 	 * @return array|WP_Error Applied ops on success.
 	 */
@@ -435,6 +443,10 @@ class IATO_MCP_Elementor_Adapter {
 			if ( is_wp_error( $result ) ) {
 				return $result;
 			}
+			if ( in_array( $result['op'], [ 'add', 'replace' ], true ) ) {
+				$result['_stored_at'] = self::stored_at( $elements, $result['_resolved_path'] ?? $result['path'] );
+			}
+			unset( $result['_resolved_path'] );
 			$applied[] = $result;
 		}
 		return $applied;
@@ -448,11 +460,11 @@ class IATO_MCP_Elementor_Adapter {
 				if ( ! array_key_exists( 'value', $op ) ) {
 					return new WP_Error( 'invalid_patch', "add op missing 'value' at {$path}" );
 				}
-				$err = self::pointer_set( $elements, $path, $op['value'], true );
-				if ( is_wp_error( $err ) ) {
-					return $err;
+				$added = self::pointer_add( $elements, $path, $op['value'] );
+				if ( is_wp_error( $added ) ) {
+					return $added;
 				}
-				return [ 'op' => 'add', 'path' => $path, 'value' => $op['value'] ];
+				return self::with_list( [ 'op' => 'add', 'path' => $path, 'value' => $op['value'] ], $elements, $path, $added );
 
 			case 'replace':
 				if ( ! array_key_exists( 'value', $op ) ) {
@@ -478,30 +490,48 @@ class IATO_MCP_Elementor_Adapter {
 				if ( is_wp_error( $prev ) ) {
 					return $prev;
 				}
-				$err = self::pointer_remove( $elements, $path );
+				$removed = self::list_position( $elements, $path );
+				$err     = self::pointer_remove( $elements, $path );
 				if ( is_wp_error( $err ) ) {
 					return $err;
 				}
-				return [ 'op' => 'remove', 'path' => $path, 'previous_value' => $prev ];
+				$out = [ 'op' => 'remove', 'path' => $path, 'previous_value' => $prev ];
+				if ( null !== $removed ) {
+					$out['list'] = self::list_report( $elements, self::parent_pointer( $path ), $removed['index'], $removed['count_before'] );
+				}
+				return $out;
 
 			case 'move':
 				$from = (string) ( $op['from'] ?? '' );
 				if ( '' === $from ) {
 					return new WP_Error( 'invalid_patch', "move op missing 'from' at {$path}" );
 				}
+				// RFC 6902 4.4: an element cannot move into its own children.
+				if ( str_starts_with( $path, $from . '/' ) ) {
+					return new WP_Error( 'invalid_patch', "move op cannot move {$from} into itself ({$path})." );
+				}
 				$value = self::pointer_get( $elements, $from );
 				if ( is_wp_error( $value ) ) {
 					return $value;
 				}
-				$err = self::pointer_remove( $elements, $from );
+				$taken = self::list_position( $elements, $from );
+				$err   = self::pointer_remove( $elements, $from );
 				if ( is_wp_error( $err ) ) {
 					return $err;
 				}
-				$err = self::pointer_set( $elements, $path, $value, true );
-				if ( is_wp_error( $err ) ) {
-					return $err;
+				$added = self::pointer_add( $elements, $path, $value );
+				if ( is_wp_error( $added ) ) {
+					return $added;
 				}
-				return [ 'op' => 'move', 'from' => $from, 'path' => $path, 'value' => $value ];
+				$out         = [ 'op' => 'move', 'from' => $from, 'path' => $path, 'value' => $value ];
+				$same_parent = self::parent_pointer( $from ) === self::parent_pointer( $path );
+				if ( $same_parent && null !== $taken && null !== $added['index'] ) {
+					// One list: its length before the move, not between the two halves of it.
+					$added['count_before'] = $taken['count_before'];
+				} elseif ( null !== $taken ) {
+					$out['from_list'] = self::list_report( $elements, self::parent_pointer( $from ), $taken['index'], $taken['count_before'] );
+				}
+				return self::with_list( $out, $elements, $path, $added );
 
 			case 'copy':
 				$from = (string) ( $op['from'] ?? '' );
@@ -512,11 +542,11 @@ class IATO_MCP_Elementor_Adapter {
 				if ( is_wp_error( $value ) ) {
 					return $value;
 				}
-				$err = self::pointer_set( $elements, $path, $value, true );
-				if ( is_wp_error( $err ) ) {
-					return $err;
+				$added = self::pointer_add( $elements, $path, $value );
+				if ( is_wp_error( $added ) ) {
+					return $added;
 				}
-				return [ 'op' => 'copy', 'from' => $from, 'path' => $path, 'value' => $value ];
+				return self::with_list( [ 'op' => 'copy', 'from' => $from, 'path' => $path, 'value' => $value ], $elements, $path, $added );
 
 			case 'test':
 				$actual = self::pointer_get( $elements, $path );
@@ -654,12 +684,168 @@ class IATO_MCP_Elementor_Adapter {
 		if ( ! is_array( $node ) || ! array_key_exists( $key, $node ) ) {
 			return new WP_Error( 'invalid_patch_path', "Path not found: {$path}" );
 		}
+		// Asked before the unset (1.21.1): afterwards a list missing its middle item
+		// has keys 0 and 2, was never re-indexed, and was stored as a JSON object.
+		$was_list = self::is_list( $node );
 		unset( $node[ $key ] );
-		// Re-index numeric arrays so subsequent path resolution doesn't break.
-		if ( array_keys( $node ) === range( 0, count( $node ) - 1 ) ) {
+		// Re-index lists so subsequent path resolution doesn't break.
+		if ( $was_list ) {
 			$node = array_values( $node );
 		}
 		return null;
+	}
+
+	/**
+	 * RFC 6902 add: insert into a list at an index (`-` or the list's length
+	 * appends), set a member of an object. Mutates by reference.
+	 *
+	 * A list is an array keyed 0..n-1, or empty. Anything else is an object,
+	 * including a stored page whose elements have gaps in their numbering, which
+	 * keeps the behaviour it had: the key is set, and `-` appends.
+	 *
+	 * @return array|WP_Error `index` and `count_before` for a list insert, both null otherwise.
+	 */
+	public static function pointer_add( array &$root, string $path, mixed $value ): array|WP_Error {
+		if ( '' === $path ) {
+			return new WP_Error( 'invalid_patch_path', 'Cannot replace root document.' );
+		}
+		$segs = self::pointer_segments( $path );
+		$last = array_pop( $segs );
+		$node = &$root;
+		foreach ( $segs as $seg ) {
+			if ( ! is_array( $node ) ) {
+				return new WP_Error( 'invalid_patch_path', "Cannot traverse non-array at {$path}" );
+			}
+			if ( array_key_exists( $seg, $node ) ) {
+				$node = &$node[ $seg ];
+				continue;
+			}
+			if ( ctype_digit( $seg ) && array_key_exists( (int) $seg, $node ) ) {
+				$node = &$node[ (int) $seg ];
+				continue;
+			}
+			return new WP_Error( 'invalid_patch_path', "Path not found: {$path}" );
+		}
+		if ( ! is_array( $node ) ) {
+			return new WP_Error( 'invalid_patch_path', "Cannot set on non-array at {$path}" );
+		}
+		if ( self::is_list( $node ) && ( '-' === $last || ctype_digit( $last ) ) ) {
+			$count = count( $node );
+			if ( '-' === $last ) {
+				$index = $count;
+			} else {
+				if ( strlen( $last ) > 1 && '0' === $last[0] ) {
+					return new WP_Error( 'invalid_patch_path', "Index {$last} has a leading zero at {$path}." );
+				}
+				$index = (int) $last;
+				if ( $index > $count ) {
+					return new WP_Error( 'invalid_patch_path', "Index {$index} is past the end of a list of {$count} at {$path}. Use {$count} or - to append." );
+				}
+			}
+			array_splice( $node, $index, 0, [ $value ] );
+			return [ 'index' => $index, 'count_before' => $count ];
+		}
+		if ( '-' === $last ) {
+			$node[] = $value;
+		} else {
+			$node[ ctype_digit( $last ) ? (int) $last : $last ] = $value;
+		}
+		return [ 'index' => null, 'count_before' => null ];
+	}
+
+	/** Keyed 0..n-1, or empty: a JSON array. (array_is_list() needs PHP 8.1.) */
+	private static function is_list( array $value ): bool {
+		return [] === $value || array_keys( $value ) === range( 0, count( $value ) - 1 );
+	}
+
+	/** The pointer of the array that holds $path's target ('' for the root). */
+	private static function parent_pointer( string $path ): string {
+		$at = strrpos( $path, '/' );
+		return false === $at ? '' : substr( $path, 0, $at );
+	}
+
+	/** Where $path's target sits in its list, or null when its parent is not a list. */
+	private static function list_position( array $root, string $path ): ?array {
+		$parent = self::pointer_get( $root, self::parent_pointer( $path ) );
+		$last   = (string) substr( (string) strrchr( $path, '/' ), 1 );
+		if ( ! is_array( $parent ) || ! self::is_list( $parent ) || ! ctype_digit( $last ) ) {
+			return null;
+		}
+		return [ 'index' => (int) $last, 'count_before' => count( $parent ) ];
+	}
+
+	/** At most this many ids in a `list` report. */
+	private const LIST_IDS_MAX = 100;
+
+	/**
+	 * The list at $parent after an op: where the op acted, its length before and
+	 * after, and each item's `id` (elements) or `_id` (repeater rows), null for
+	 * an item with neither. Shows a misplaced insert before it is written.
+	 */
+	private static function list_report( array $root, string $parent, int $index, int $count_before ): array {
+		$out  = [ 'path' => $parent, 'index' => $index, 'count_before' => $count_before ];
+		$list = self::pointer_get( $root, $parent );
+		if ( ! is_array( $list ) ) {
+			return $out;
+		}
+		$items              = array_values( $list );
+		$out['count_after'] = count( $items );
+		$ids                = [];
+		foreach ( array_slice( $items, 0, self::LIST_IDS_MAX ) as $item ) {
+			$id    = is_array( $item ) ? ( $item['id'] ?? $item['_id'] ?? null ) : null;
+			$ids[] = is_scalar( $id ) ? (string) $id : null;
+		}
+		$out['ids_after'] = $ids;
+		if ( count( $items ) > self::LIST_IDS_MAX ) {
+			$out['ids_truncated'] = true;
+		}
+		return $out;
+	}
+
+	/** Add an insert's `list` report to its op, and the index `-` stood for. */
+	private static function with_list( array $op, array $root, string $path, array $added ): array {
+		if ( null === $added['index'] ) {
+			return $op;
+		}
+		$parent              = self::parent_pointer( $path );
+		$op['list']          = self::list_report( $root, $parent, $added['index'], $added['count_before'] );
+		$op['_resolved_path'] = $parent . '/' . $added['index'];
+		return $op;
+	}
+
+	/**
+	 * Where annotate_stored() finds an op's value: the deepest element (an object
+	 * with `id` and `elType`) on its path, by id, and the path inside it. The whole
+	 * path when no element lies on it.
+	 */
+	private static function stored_at( array $root, string $path ): array {
+		$segs   = self::pointer_segments( $path );
+		$node   = $root;
+		$anchor = null;
+		foreach ( $segs as $i => $seg ) {
+			if ( ! is_array( $node ) ) {
+				break;
+			}
+			if ( array_key_exists( $seg, $node ) ) {
+				$node = $node[ $seg ];
+			} elseif ( ctype_digit( $seg ) && array_key_exists( (int) $seg, $node ) ) {
+				$node = $node[ (int) $seg ];
+			} else {
+				break;
+			}
+			if ( is_array( $node ) && isset( $node['elType'] ) && isset( $node['id'] ) && is_scalar( $node['id'] ) && '' !== (string) $node['id'] ) {
+				$anchor = [ 'id' => (string) $node['id'], 'rest' => $i + 1 ];
+			}
+		}
+		if ( null === $anchor ) {
+			return [ 'path' => $path ];
+		}
+		$rest = array_slice( $segs, $anchor['rest'] );
+		return [
+			'id'   => $anchor['id'],
+			'rest' => [] === $rest ? '' : '/' . implode( '/', array_map( fn( $seg ) => self::escape_pointer_segment( (string) $seg ), $rest ) ),
+			'path' => $path,
+		];
 	}
 
 	// ── find_by_filter ────────────────────────────────────────────────────
@@ -813,6 +999,11 @@ class IATO_MCP_Elementor_Adapter {
 	/** Hooks WordPress runs from sanitize_meta() for the keys the plugin writes verbatim. */
 	private const META_SANITIZE_HOOK_PATTERN = '/^sanitize_post_meta__elementor_(data|page_settings)(_for_.+)?$/';
 
+	/** The options Elementor copies into its active kit, and the kit setting each goes to. */
+	private const KIT_COPIED_OPTIONS = [ 'blogname' => 'site_name', 'blogdescription' => 'site_description' ];
+
+	private const KIT_SETTINGS_META = '_elementor_page_settings';
+
 	/** Nesting depth of without_elementor_meta_sanitizing(); callbacks are removed at 0→1 and restored at 1→0. */
 	private static int $meta_guard_depth = 0;
 
@@ -888,6 +1079,95 @@ class IATO_MCP_Elementor_Adapter {
 		}
 	}
 
+	/**
+	 * update_option() for a site setting. Elementor copies the title and tagline into
+	 * its active kit from update_option_{option}, through Document::update_settings(),
+	 * which throws when the user cannot edit the kit (the unbound key's user 0) or no
+	 * kit is usable (missing or trashed). The throw comes after the value is stored,
+	 * so the client got an error and no receipt, and the kit kept the old text, which
+	 * publishing Site Settings then wrote back. Such a write takes Elementor's callback
+	 * off the hook and makes the copy itself; other plugins' callbacks still run.
+	 *
+	 * @return string|null A warning for the client, when the copy failed.
+	 */
+	public static function update_site_option( string $option, mixed $value ): ?string {
+		$setting = self::KIT_COPIED_OPTIONS[ $option ] ?? null;
+		$kit_id  = null === $setting ? null : self::active_kit_id();
+		if ( null === $kit_id || ( $kit_id > 0 && current_user_can( 'edit_post', $kit_id ) ) ) {
+			update_option( $option, $value ); // update_option() does not unslash
+			return null;
+		}
+
+		$updated = self::without_kit_copy( $option, static fn(): bool => update_option( $option, $value ) );
+		if ( ! $updated || 0 === $kit_id ) {
+			return null;
+		}
+		$stored = (string) get_option( $option );
+		if ( self::copy_to_kit( $kit_id, $setting, $stored ) ) {
+			return null;
+		}
+		return sprintf( 'Elementor\'s Site Settings still holds the old value of %s, and publishing Site Settings would put it back. Change it there too.', $option );
+	}
+
+	/**
+	 * The kit Elementor's hook would write to: its ID, 0 when no kit is usable, null
+	 * when that cannot be told (Elementor not running), which leaves the write alone.
+	 */
+	private static function active_kit_id(): ?int {
+		if ( ! class_exists( '\Elementor\Plugin' ) || empty( \Elementor\Plugin::$instance->kits_manager ) ) {
+			return null;
+		}
+		try {
+			return (int) \Elementor\Plugin::$instance->kits_manager->get_active_kit()->get_main_id();
+		} catch ( \Throwable $e ) {
+			return null;
+		}
+	}
+
+	/** Run $fn with Elementor's copy off update_option_{option}, restored afterwards, also on a throw. */
+	private static function without_kit_copy( string $option, callable $fn ): mixed {
+		$hook    = 'update_option_' . $option;
+		$removed = [];
+		foreach ( $GLOBALS['wp_filter'][ $hook ]->callbacks ?? [] as $priority => $callbacks ) {
+			foreach ( $callbacks as $callback ) {
+				if ( self::is_kit_copy_callback( $callback['function'] ?? null ) ) {
+					remove_filter( $hook, $callback['function'], (int) $priority );
+					$removed[] = [ $callback['function'], (int) $priority, (int) ( $callback['accepted_args'] ?? 1 ) ];
+				}
+			}
+		}
+		try {
+			return $fn();
+		} finally {
+			foreach ( $removed as [ $function, $priority, $accepted_args ] ) {
+				add_filter( $hook, $function, $priority, $accepted_args );
+			}
+		}
+	}
+
+	/** Elementor's kits manager registers these as closures. Anything else on the hook is left alone. */
+	private static function is_kit_copy_callback( mixed $fn ): bool {
+		if ( is_array( $fn ) ) {
+			return ( $fn[0] ?? null ) instanceof \Elementor\Core\Kits\Manager;
+		}
+		return $fn instanceof \Closure && ( new \ReflectionFunction( $fn ) )->getClosureThis() instanceof \Elementor\Core\Kits\Manager;
+	}
+
+	/** What Elementor's copy stores, through the meta because Document::update_settings() is what refused. */
+	private static function copy_to_kit( int $kit_id, string $setting, string $value ): bool {
+		$settings = get_post_meta( $kit_id, self::KIT_SETTINGS_META, true );
+		$settings = is_array( $settings ) ? $settings : [];
+
+		$settings[ $setting ] = $value;
+		try {
+			self::write_elementor_meta( static fn() => update_post_meta( $kit_id, self::KIT_SETTINGS_META, wp_slash( $settings ) ) );
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+		$saved = get_post_meta( $kit_id, self::KIT_SETTINGS_META, true );
+		return is_array( $saved ) && ( $saved[ $setting ] ?? null ) === $value;
+	}
+
 	/** Human-readable name of a hook callback, for the WP_DEBUG log line. */
 	private static function describe_callback( mixed $fn ): string {
 		if ( is_string( $fn ) ) {
@@ -919,7 +1199,8 @@ class IATO_MCP_Elementor_Adapter {
 	 *   1. Delete this post's CSS meta and element cache
 	 *   2. \Elementor\Plugin::$instance->documents->get($id)->save(['elements' => $decoded])
 	 *   3. Only when Elementor did not store it: the plugin writes the tree itself
-	 *   4. If post_content didn't update, force via Frontend::get_builder_content
+	 *   4. Only when Elementor did not store it: post_content brought up to date with
+	 *      Elementor's text version (refresh_post_content(), as rollback)
 	 *   5. Clear this post's Elementor caches and queue its CSS and the page purge
 	 *      (IATO_MCP_Elementor_Adapter::clear_post_css(), IATO_MCP_Cache)
 	 *   6. Verify the stored tree has the same elements
@@ -1206,46 +1487,41 @@ class IATO_MCP_Elementor_Adapter {
 		}
 
 
-		// 4. Verify post_content actually changed.
-		wp_cache_delete( $post_id, 'posts' );
-		wp_cache_delete( $post_id, 'post_meta' );
-		$new_content     = (string) get_post_field( 'post_content', $post_id );
-		$content_updated = ( $new_content !== $old_content );
-
-		// 5. Frontend fallback.
-		// Guarded (1.14.0): the render runs every widget's code, addons
-		// included, after the tree and its receipts are stored; a throw here is
-		// reported and the cache clears below still run.
-		$render_error = null;
-		if ( $regenerated && ! $content_updated && class_exists( '\Elementor\Plugin' ) ) {
+		// 4. post_content (1.21.2). Elementor's save writes its text version of
+		// the page every time it returns true, changed or not (save_elements() →
+		// Db::save_plain_text(), Elementor 3.35.9 to 4.3.6). Only when Elementor
+		// did not store the page (refused, threw, skipped) does the plugin bring
+		// post_content up to date, with that same text version, as rollback does
+		// (refresh_post_content()). Until 1.21.1 this step rendered the front-end
+		// markup whenever post_content was unchanged, which every write that
+		// changed no text (a class, a style, a widget with no text) set off even
+		// after Elementor's own save. Guarded (1.14.0): the text version runs every
+		// widget's code, addons included, after the tree and its receipts are
+		// stored; a failure is a note and the cache clears below still run.
+		$content_note = null;
+		if ( $regenerated && true !== $elementor_save && class_exists( '\Elementor\Plugin' ) ) {
 			try {
-				$frontend = \Elementor\Plugin::instance()->frontend;
-				if ( $frontend && method_exists( $frontend, 'get_builder_content' ) ) {
-					// Without inline CSS: post_content is text for search and feeds, and
-					// kses would leave a style block's CSS in it as visible text (1.16.0).
-					$rendered = $frontend->get_builder_content( $post_id, false );
-					if ( ! empty( $rendered ) && $rendered !== $old_content ) {
-						IATO_MCP_Inline_Markup::write_without_style_in_content(
-							$encoded,
-							fn() => wp_update_post( wp_slash( [ // wp_update_post() unslashes
-								'ID'           => $post_id,
-								'post_content' => $rendered,
-							] ) )
-						);
-						$new_content     = $rendered;
-						$content_updated = true;
-					}
+				if ( ! empty( $unregistered ) ) {
+					$content_note = "post_content was left as it was: Elementor's text version of this page would leave out the elements Elementor cannot load right now.";
+				} elseif ( isset( self::refresh_post_content( $post_id )['content_note'] ) ) {
+					$content_note = 'The page was saved, but its post_content could not be brought up to date. Search and feeds may show the older text until the page is next saved.';
 				}
 			} catch ( \Throwable $e ) {
-				$render_error = $e->getMessage();
+				$content_note = 'The page was saved, but its post_content could not be brought up to date. Search and feeds may show the older text until the page is next saved.';
 			} finally {
-				// Elementor adds this for the render and removes it only on success.
+				// Elementor adds this while rendering and removes it only on success.
 				// Left on, the next save would write its cache shortcode into post_content.
 				remove_filter( 'elementor/element/should_render_shortcode', '__return_true' );
 			}
 		}
 
-		// This post's caches are cleared after the frontend render above, which
+		// Read back, so the length is what is stored (style blocks already removed).
+		wp_cache_delete( $post_id, 'posts' );
+		wp_cache_delete( $post_id, 'post_meta' );
+		$new_content     = (string) get_post_field( 'post_content', $post_id );
+		$content_updated = ( $new_content !== $old_content );
+
+		// This post's caches are cleared after the text version above, which
 		// would otherwise keep CSS and element HTML rendered while some types could
 		// not be loaded. 1.15.0: after every write. The CSS file is rebuilt only
 		// when Elementor stored the page, which means it could load every element;
@@ -1288,8 +1564,8 @@ class IATO_MCP_Elementor_Adapter {
 		if ( null !== $save_error ) {
 			$result['elementor_save_error'] = $save_error;
 		}
-		if ( null !== $render_error ) {
-			$result['render_error'] = $render_error;
+		if ( null !== $content_note ) {
+			$result['content_note'] = $content_note;
 		}
 		if ( ! empty( $invalid_elsewhere ) ) {
 			$result['invalid_elements'] = $invalid_elsewhere;
@@ -2079,7 +2355,7 @@ class IATO_MCP_Elementor_Adapter {
 		}
 		// 1.13.1: Elementor's save skipped because the page holds element types
 		// Elementor cannot load right now; the plugin stored the page itself.
-		foreach ( [ 'skipped_reason', 'unregistered_element_types', 'skipped_for_elements', 'cache_cleared', 'verification', 'css', 'css_regenerated', 'css_note', 'render_error' ] as $key ) {
+		foreach ( [ 'skipped_reason', 'unregistered_element_types', 'skipped_for_elements', 'cache_cleared', 'verification', 'css', 'css_regenerated', 'css_note', 'content_note' ] as $key ) {
 			if ( isset( $pipeline[ $key ] ) ) {
 				$out[ $key ] = $pipeline[ $key ];
 			}
@@ -2092,6 +2368,277 @@ class IATO_MCP_Elementor_Adapter {
 			$out['sanitized_report'] = $pipeline['sanitized_report'];
 		}
 		return $out;
+	}
+
+	// ── What was stored, and smaller responses (1.21.0) ─────────────────────
+
+	/** A value's size and SHA-256: of the string itself, or of its JSON for anything else. */
+	public static function value_digest( mixed $value ): array {
+		$text = is_string( $value ) ? $value : (string) wp_json_encode( $value );
+		return [ 'bytes' => strlen( $text ), 'sha256' => hash( 'sha256', $text ) ];
+	}
+
+	/**
+	 * The same data? Strings byte for byte, objects whatever the order of their
+	 * keys (1.21.1: Elementor's save writes an element's keys in its own order, so
+	 * a real write read back as different where the dry run did not), lists in order.
+	 */
+	private static function same_stored_value( mixed $a, mixed $b ): bool {
+		if ( $a === $b ) {
+			return true;
+		}
+		if ( is_string( $a ) || is_string( $b ) ) {
+			return false;
+		}
+		return wp_json_encode( self::canonical( $a ) ) === wp_json_encode( self::canonical( $b ) );
+	}
+
+	/** Objects with their keys sorted, recursively; lists keep their order. */
+	private static function canonical( mixed $value ): mixed {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		$out = [];
+		foreach ( $value as $key => $item ) {
+			$out[ $key ] = self::canonical( $item );
+		}
+		if ( ! self::is_list( $out ) ) {
+			ksort( $out, SORT_STRING );
+		}
+		return $out;
+	}
+
+	/** At most this many paths in `added_paths` and in `removed_paths`. */
+	private const ADDED_PATHS_MAX = 20;
+
+	/**
+	 * Why a stored value differs from the one sent, as `stored_difference`:
+	 * - `markup_normalized`: a string holds the same HTML written differently
+	 *   (quotes, character references, attribute order or case). Needs WordPress
+	 *   6.5; below it such a string is `changed`.
+	 * - `keys_added`: the save added keys, listed in `added_paths`.
+	 * - `keys_removed`: the save dropped keys that were sent, listed in
+	 *   `removed_paths` (Elementor's save drops `isInner` from a widget).
+	 * - `changed`: a value differs otherwise; sanitized_report names what the
+	 *   filters removed.
+	 *
+	 * @param array $kinds   Set of the kinds found, by reference.
+	 * @param array $added   Paths of added keys, by reference.
+	 * @param array $removed Paths of dropped keys, by reference.
+	 */
+	private static function stored_difference( mixed $sent, mixed $stored, string $path, array &$kinds, array &$added, array &$removed ): void {
+		if ( self::same_stored_value( $sent, $stored ) ) {
+			return;
+		}
+		if ( is_string( $sent ) && is_string( $stored ) ) {
+			$kinds[ true === IATO_MCP_Sanitize_Report::same_markup( $sent, $stored ) ? 'markup_normalized' : 'changed' ] = true;
+			return;
+		}
+		if ( ! is_array( $sent ) || ! is_array( $stored ) ) {
+			$kinds['changed'] = true;
+			return;
+		}
+		$lists = self::is_list( $sent ) && self::is_list( $stored ) && [] !== $sent && [] !== $stored;
+		if ( $lists && count( $sent ) !== count( $stored ) ) {
+			$kinds['changed'] = true;
+			return;
+		}
+		foreach ( $sent as $key => $item ) {
+			$at = $path . '/' . self::escape_pointer_segment( (string) $key );
+			if ( ! array_key_exists( $key, $stored ) ) {
+				$kinds[ $lists ? 'changed' : 'keys_removed' ] = true;
+				$removed[] = $at;
+				continue;
+			}
+			self::stored_difference( $item, $stored[ $key ], $at, $kinds, $added, $removed );
+		}
+		foreach ( array_diff_key( $stored, $sent ) as $key => $unused ) {
+			$kinds[ $lists ? 'changed' : 'keys_added' ] = true;
+			$added[] = $path . '/' . self::escape_pointer_segment( (string) $key );
+		}
+	}
+
+	/** Every element's pointer, by id: [id => [pointer, ...]]. */
+	private static function element_paths( array $nodes, string $prefix, array &$out ): void {
+		foreach ( $nodes as $key => $node ) {
+			if ( ! is_array( $node ) ) {
+				continue;
+			}
+			$pointer = $prefix . '/' . self::escape_pointer_segment( (string) $key );
+			if ( isset( $node['id'], $node['elType'] ) && is_scalar( $node['id'] ) ) {
+				$out[ (string) $node['id'] ][] = $pointer;
+			}
+			if ( isset( $node['elements'] ) && is_array( $node['elements'] ) ) {
+				self::element_paths( $node['elements'], $pointer . '/elements', $out );
+			}
+		}
+	}
+
+	/**
+	 * Where an op's value is stored: through its element's id when apply_rfc6902()
+	 * noted one (exactly one element with that id), else at its path.
+	 *
+	 * @return string|null The pointer, or null when it cannot be found.
+	 */
+	private static function stored_pointer( array $tree, array $op, ?array $at, ?array &$ids ): ?string {
+		if ( is_array( $at ) && isset( $at['id'] ) ) {
+			if ( null === $ids ) {
+				$ids = [];
+				self::element_paths( $tree, '', $ids );
+			}
+			$paths = $ids[ $at['id'] ] ?? [];
+			return 1 === count( $paths ) ? $paths[0] . (string) ( $at['rest'] ?? '' ) : null;
+		}
+		return (string) ( $at['path'] ?? $op['path'] ?? '' );
+	}
+
+	/**
+	 * Say for each op that set a value whether the tree as stored holds what was
+	 * sent (`stored_matches_input`), and when it does not, what it holds instead:
+	 * `stored_bytes`, `stored_sha256` and `stored_value`, and why it differs
+	 * (`stored_difference`, see stored_difference()). The sanitising pass, or
+	 * Elementor's own save, can change a value on the way in, and `value` is what
+	 * the client sent. An op whose target cannot be read back is left as it is.
+	 * Removes apply_rfc6902()'s `_stored_at` from every op.
+	 *
+	 * @param array      $applied The ops, each with a JSON pointer `path` into the tree.
+	 * @param array|null $tree    The tree as stored (or, for a dry run, as it would be).
+	 */
+	public static function annotate_stored( array $applied, ?array $tree ): array {
+		$ids = null;
+		foreach ( $applied as $i => $op ) {
+			if ( ! is_array( $op ) ) {
+				continue;
+			}
+			$at = isset( $op['_stored_at'] ) && is_array( $op['_stored_at'] ) ? $op['_stored_at'] : null;
+			unset( $applied[ $i ]['_stored_at'] );
+			if ( null === $tree || ! array_key_exists( 'value', $op ) || ! in_array( $op['op'] ?? '', [ 'add', 'replace' ], true ) ) {
+				continue;
+			}
+			$pointer = self::stored_pointer( $tree, $op, $at, $ids );
+			$stored  = null === $pointer ? null : self::pointer_get( $tree, $pointer );
+			if ( null === $pointer || is_wp_error( $stored ) ) {
+				continue;
+			}
+			$matches                              = self::same_stored_value( $op['value'], $stored );
+			$applied[ $i ]['stored_matches_input'] = $matches;
+			if ( ! $matches ) {
+				$digest                         = self::value_digest( $stored );
+				$applied[ $i ]['stored_bytes']  = $digest['bytes'];
+				$applied[ $i ]['stored_sha256'] = $digest['sha256'];
+				$applied[ $i ]                  = self::with_difference( $applied[ $i ], $op['value'], $stored, $pointer );
+				$applied[ $i ]['stored_value']  = $stored;
+			}
+		}
+		return $applied;
+	}
+
+	/** Add `stored_difference` (and `added_paths`) to an op whose stored value differs. */
+	private static function with_difference( array $op, mixed $sent, mixed $stored, string $path ): array {
+		$kinds   = [];
+		$added   = [];
+		$removed = [];
+		self::stored_difference( $sent, $stored, $path, $kinds, $added, $removed );
+		if ( [] === $kinds ) {
+			$kinds['changed'] = true; // differs, and no part of it says how
+		}
+		$op['stored_difference'] = array_values( array_intersect( [ 'changed', 'keys_added', 'keys_removed', 'markup_normalized' ], array_keys( $kinds ) ) );
+		if ( isset( $kinds['keys_added'] ) ) {
+			$op['added_paths'] = array_slice( $added, 0, self::ADDED_PATHS_MAX );
+		}
+		if ( isset( $kinds['keys_removed'] ) ) {
+			$op['removed_paths'] = array_slice( $removed, 0, self::ADDED_PATHS_MAX );
+		}
+		return $op;
+	}
+
+	/**
+	 * Atomic ops already carry the stored value in `value`: compare it with what the
+	 * patch sent for that key. A plain value Elementor wrapped in its typed envelope
+	 * is stored differently, and says so.
+	 */
+	public static function annotate_stored_atomic( array $applied, array $settings_patch ): array {
+		foreach ( $applied as $i => $op ) {
+			if ( ! is_array( $op ) || ! array_key_exists( 'value', $op ) ) {
+				continue;
+			}
+			$key = str_replace( [ '~1', '~0' ], [ '/', '~' ], (string) substr( (string) strrchr( (string) ( $op['path'] ?? '' ), '/' ), 1 ) );
+			if ( ! array_key_exists( $key, $settings_patch ) ) {
+				continue;
+			}
+			$matches                              = self::same_stored_value( $settings_patch[ $key ], $op['value'] );
+			$applied[ $i ]['stored_matches_input'] = $matches;
+			if ( ! $matches ) {
+				$digest                         = self::value_digest( $op['value'] );
+				$applied[ $i ]['stored_bytes']  = $digest['bytes'];
+				$applied[ $i ]['stored_sha256'] = $digest['sha256'];
+				// No stored_difference: the difference here is Elementor's typed envelope.
+			}
+		}
+		return $applied;
+	}
+
+	/** The tree a dry run would store: the sanitising pass's output, unless it does not run. */
+	public static function sanitized_tree( array $new_elements, ?array $stored_elements ): array {
+		$new_elements = self::force_arrays( $new_elements );
+		if ( IATO_MCP_Auth::unfiltered_html_allowed() ) {
+			return $new_elements;
+		}
+		return IATO_MCP_Elementor_Sanitizer::diff_tree( $new_elements, $stored_elements )['elements'];
+	}
+
+	/** The `return` argument of the Elementor write tools: 'full' (the default), 'minimal', or a refusal. */
+	public static function return_mode( array $args ): string|WP_Error {
+		$mode = $args['return'] ?? 'full';
+		if ( ! in_array( $mode, [ 'full', 'minimal' ], true ) ) {
+			return new WP_Error( 'invalid_return', 'return must be "full" or "minimal". Nothing was written.' );
+		}
+		return $mode;
+	}
+
+	/**
+	 * With `return: "minimal"`, values become their size and hash: each op's `value`,
+	 * `previous_value` and `stored_value`, an atomic dry run's `would_store`, a dry run's
+	 * planned inherited values; inherited receipts become slim. Everything else stays,
+	 * the sanitising report, the receipt and the cache object included.
+	 */
+	public static function shape_response( array $response, string $mode ): array {
+		if ( 'minimal' !== $mode ) {
+			return $response;
+		}
+		if ( isset( $response['applied_patch'] ) && is_array( $response['applied_patch'] ) ) {
+			foreach ( $response['applied_patch'] as $i => $op ) {
+				if ( ! is_array( $op ) ) {
+					continue;
+				}
+				foreach ( [ 'value' => 'value', 'previous_value' => 'previous' ] as $key => $prefix ) {
+					if ( array_key_exists( $key, $op ) ) {
+						$digest                           = self::value_digest( $op[ $key ] );
+						$op[ $prefix . '_bytes' ]         = $digest['bytes'];
+						$op[ $prefix . '_sha256' ]        = $digest['sha256'];
+						unset( $op[ $key ] );
+					}
+				}
+				unset( $op['stored_value'] );
+				$response['applied_patch'][ $i ] = $op;
+			}
+		}
+		if ( isset( $response['would_store'] ) && is_array( $response['would_store'] ) ) {
+			$response['would_store'] = array_map( [ self::class, 'value_digest' ], $response['would_store'] );
+		}
+		if ( isset( $response['inherit_planned'] ) && is_array( $response['inherit_planned'] ) ) {
+			foreach ( $response['inherit_planned'] as $i => $step ) {
+				foreach ( [ 'before', 'after' ] as $key ) {
+					if ( is_array( $step ) && array_key_exists( $key, $step ) ) {
+						$response['inherit_planned'][ $i ][ $key ] = self::value_digest( $step[ $key ] );
+					}
+				}
+			}
+		}
+		if ( isset( $response['change_receipts'] ) && is_array( $response['change_receipts'] ) ) {
+			$response['change_receipts'] = array_map( [ 'IATO_MCP_Change_Receipt', 'slim' ], $response['change_receipts'] );
+		}
+		return $response;
 	}
 
 	/** Dry-run counterpart: what the sanitising pass would change. Empty when nothing. */
@@ -2204,13 +2751,17 @@ class IATO_MCP_Elementor_Adapter {
 			}
 			$unavailable = IATO_MCP_Elementor_Atomic_Writer::unavailable( $found['element'] );
 			if ( null === $unavailable ) {
-				return IATO_MCP_Elementor_Atomic_Writer::update_widget(
+				$result = IATO_MCP_Elementor_Atomic_Writer::update_widget(
 					$post_id,
 					$widget_id,
 					$found['path'],
 					$settings_patch,
 					[ 'dry_run' => $dry_run, 'echo_previous' => null !== $if_revision ]
 				);
+				if ( is_array( $result ) && isset( $result['applied_patch'] ) ) {
+					$result['applied_patch'] = self::annotate_stored_atomic( (array) $result['applied_patch'], $settings_patch );
+				}
+				return $result;
 			}
 			$problems = IATO_MCP_Elementor_Atomic::patch_problems( $found['element'], $settings_patch );
 			if ( $problems['plain_keys'] || $problems['unknown_keys'] ) {
@@ -2280,7 +2831,7 @@ class IATO_MCP_Elementor_Adapter {
 				'widget_id'        => $widget_id,
 				'dry_run'          => true,
 				'current_revision' => null,
-				'applied_patch'    => $applied_patch,
+				'applied_patch'    => self::annotate_stored( $applied_patch, self::sanitized_tree( $elements, $stored_elements ) ),
 			] + self::classic_markers( $atomic_target ) + self::preview_report( $elements, $stored_elements );
 			if ( $echo_prev ) {
 				$preview = [ 'previous_revision' => $previous_revision ] + $preview;
@@ -2303,7 +2854,8 @@ class IATO_MCP_Elementor_Adapter {
 			'post_id'             => $post_id,
 			'widget_id'           => $widget_id,
 			'current_revision'    => $pipeline['current_revision'],
-			'applied_patch'       => $applied_patch,
+			// 1.21.0: read back, so the response says what was stored, not only what was sent.
+			'applied_patch'       => self::annotate_stored( $applied_patch, self::stored_elements( $post_id ) ),
 			'content_updated'     => $pipeline['content_updated'],
 			'post_content_length' => $pipeline['post_content_length'],
 		] + self::classic_markers( $atomic_target ) + self::pipeline_report( $pipeline );
@@ -2445,7 +2997,9 @@ class IATO_MCP_Elementor_Concurrency {
 	}
 
 	private static function transient_name( int $user_id, string $tool, string $key ): string {
-		$digest = hash( 'sha256', $user_id . '|' . $tool . '|' . $key );
+		// 1.23.0: per connection too. Two can act as one user, and a reply kept for one holds
+		// page content the other may not be allowed to read.
+		$digest = hash( 'sha256', $user_id . '|' . IATO_MCP_Connections::current_key() . '|' . $tool . '|' . $key );
 		return 'iato_mcp_idem_' . substr( $digest, 0, 40 );
 	}
 
